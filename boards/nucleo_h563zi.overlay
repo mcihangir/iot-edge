@@ -48,8 +48,3 @@
     pwms = <&pwm3 3 PWM_MSEC(1) PWM_POLARITY_NORMAL>;
 };
 
-/* STM32H563 USB Host Controller */
-/*&usb {
-    compatible = "st,stm32h5-uhc";
-    status = "okay";
-};*/

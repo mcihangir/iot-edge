@@ -1,0 +1,36 @@
+# Build directories
+/build/
+/build_*/
+/build-*/
+
+# Compiled artifacts
+*.o
+*.obj
+*.elf
+*.hex
+*.bin
+*.map
+
+# CMake generated files
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+
+# Python cache
+__pycache__/
+*.pyc
+.venv/
+
+# IDE local settings
+.vscode/
+.idea/
+
+# Temporary files
+*.log
+*.tmp
+*.swp
+
+# Operating system files
+.DS_Store
+Thumbs.db

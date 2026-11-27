@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+
+mainmenu "MC Blinky Application"
+
+source "Kconfig.zephyr"
+
+config APP_PWM_LED
+    bool "Enable application PWM LED"
+    depends on PWM
+    default n
+    help
+      Enable PWM brightness control for the green LED.
