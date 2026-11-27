@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/ {
+    chosen {
+        /* System Console UART - ST-LINK Virtual COM Port */
+        zephyr,console = &usart3;
+    };
+
+    aliases {
+        /* LD3 - Red LED, PG4, Active High */
+        led2 = &red_led_1;
+
+        /* LD2 - Yellow LED, PF4, Active High */
+        button-led = &yellow_led_1;
+
+        /* B1 - User Button, PC13 */
+        app-button = &user_button;
+
+        /* LD1 - Green LED, PB0, AF2, TIM3_CH3 */
+        pwm-led0 = &pwm_led_1;
+
+        /* STM32H563 Internal Digital Die Temperature Sensor */
+        app-temp = &digi_die_temp;
+    };
+};
+
+/* Enable Internal Digital Die Temperature Sensor */
+&digi_die_temp {
+    status = "okay";
+};
+
+/* Enable PWM LED */
+&pwmleds {
+    status = "okay";
+};
+
+/* TIM3 - PWM Timer Prescaler */
+&timers3 {
+    st,prescaler = <239>;
+};
+
+/* LD1 - Green LED, TIM3_CH3, PB0 (AF2)
+ * Target PWM Frequency: 1 kHz
+ * PWM Period: 1 ms
+ * PWM Polarity: Normal
+ */
+&pwm_led_1 {
+    pwms = <&pwm3 3 PWM_MSEC(1) PWM_POLARITY_NORMAL>;
+};
+
+/* STM32H563 USB Host Controller */
+/*&usb {
+    compatible = "st,stm32h5-uhc";
+    status = "okay";
+};*/
