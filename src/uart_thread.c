@@ -31,7 +31,7 @@ static void uart_thread(void *p1, void *p2, void *p3)
         return;
     }
 
-    const char msg[] = "Hello World\r\n";
+    //const char msg[] = "Hello World\r\n";
 
     while (1) {
         //for (int i = 0; msg[i] != '\0'; i++) {

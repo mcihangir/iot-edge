@@ -48,3 +48,17 @@
     pwms = <&pwm3 3 PWM_MSEC(1) PWM_POLARITY_NORMAL>;
 };
 
+/* Hardware for networking */
+
+/* Ethernet hardware */
+&mac {
+    status = "okay";
+};
+
+&mdio {
+    status = "okay";
+};
+
+&eth_phy {
+    status = "okay";
+};

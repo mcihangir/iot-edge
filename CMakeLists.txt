@@ -26,3 +26,9 @@ target_sources_ifdef(
     CONFIG_APP_PWM_LED
     app PRIVATE src/app_pwm.c
 )
+
+# Optional NETWORKING support
+target_sources_ifdef(
+    CONFIG_APP_NETWORKING
+    app PRIVATE src/network/network_manager.c
+)

@@ -47,7 +47,7 @@ static void temp_work_handler(struct k_work *work)
     }
 
     /* Schedule next measurement */
-    k_work_reschedule(&temp_work, K_SECONDS(5));
+    k_work_reschedule(&temp_work, K_SECONDS(20));
 }
 
 /* Initialize temperature monitor */

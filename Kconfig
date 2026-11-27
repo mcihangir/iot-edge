@@ -10,3 +10,13 @@ config APP_PWM_LED
     default n
     help
       Enable PWM brightness control for the green LED.
+
+config APP_NETWORKING
+    bool "Enable application networking"
+    depends on DT_HAS_ST_STM32_ETHERNET_ENABLED
+    select NETWORKING
+    select NET_L2_ETHERNET
+    default n
+    help
+      Enable Ethernet networking support for the
+      IoT Edge application.
