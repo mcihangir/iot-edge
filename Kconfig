@@ -4,6 +4,18 @@ mainmenu "MC Blinky Application"
 
 source "Kconfig.zephyr"
 
+config APP_LOG_LEVEL
+    int "Application log level"
+    range 0 4
+    default 3
+    help
+      Sets the logging level for the IoT-Edge application.
+      0: Disabled
+      1: Error
+      2: Warning
+      3: Info
+      4: Debug
+
 config APP_PWM_LED
     bool "Enable application PWM LED"
     depends on PWM
@@ -18,5 +30,13 @@ config APP_NETWORKING
     select NET_L2_ETHERNET
     default n
     help
-      Enable Ethernet networking support for the
-      IoT Edge application.
+      Enable Ethernet networking support for the IoT Edge application.
+
+config APP_TCP_CLIENT
+    bool "Enable TCP client"
+    depends on APP_NETWORKING
+    depends on NET_TCP
+    select NET_SOCKETS
+    default n
+    help
+      Enable the TCP client module for the IoT Edge application.

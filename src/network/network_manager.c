@@ -18,9 +18,11 @@
 #include <zephyr/net/net_event.h>
 #include <zephyr/sys/atomic.h>
 #include <errno.h>
+#include <zephyr/logging/log.h>
 
 #include "network_manager.h"
 
+LOG_MODULE_REGISTER(network_manager, CONFIG_APP_LOG_LEVEL);
 
 /* Network event callback instance */
 static struct net_mgmt_event_callback dhcp_cb;
@@ -52,7 +54,7 @@ static void network_print_info(struct net_if *iface)
     ip_addr = net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED);
 
     if (ip_addr == NULL) {
-        printk("[NET] No IPv4 address available\n");
+        LOG_ERR("No IPv4 address available");
         return;
     }
 
@@ -65,10 +67,10 @@ static void network_print_info(struct net_if *iface)
     net_addr_ntop(AF_INET, &netmask, mask_str, sizeof(mask_str));
     net_addr_ntop(AF_INET, &gateway, gw_str, sizeof(gw_str));
 
-    printk("[NET] Interface index: %d\n", net_if_get_by_iface(iface));
-    printk("[NET] IPv4 address: %s\n", ip_str);
-    printk("[NET] Subnet mask: %s\n", mask_str);
-    printk("[NET] Gateway: %s\n", gw_str);
+    LOG_INF("Interface index: %d", net_if_get_by_iface(iface));
+    LOG_INF("IPv4 address: %s", ip_str);
+    LOG_INF("Subnet mask: %s", mask_str);
+    LOG_INF("Gateway: %s", gw_str);
 }
 
 /**
@@ -86,21 +88,21 @@ static void network_set_state(enum network_state new_state)
         return;
     }
 
-switch (new_state) {
+    switch (new_state) {
 
     case NETWORK_STATE_DISCONNECTED:
         k_event_clear(&network_events, NETWORK_READY_BIT);
-        printk("[NET] State: DISCONNECTED\n");
+        LOG_INF("State: DISCONNECTED");
         break;
 
     case NETWORK_STATE_CONNECTING:
         k_event_clear(&network_events, NETWORK_READY_BIT);
-        printk("[NET] State: CONNECTING\n");
+        LOG_INF("State: CONNECTING");
         break;
 
     case NETWORK_STATE_READY:
         k_event_post(&network_events, NETWORK_READY_BIT);
-        printk("[NET] State: READY\n");
+        LOG_INF("State: READY");
         break;
 
     default:
@@ -130,7 +132,7 @@ static void network_event_handler(
     switch (mgmt_event) {
 
     case NET_EVENT_IPV4_DHCP_BOUND:
-        printk("[NET] DHCP bound\n");
+        LOG_INF("DHCP bound");
         network_print_info(iface);
 
         if (net_if_is_up(iface)) {
@@ -139,15 +141,13 @@ static void network_event_handler(
         break;
 
     case NET_EVENT_IF_UP:
-        printk("[NET] Interface %d UP\n",
-               net_if_get_by_iface(iface));
+        LOG_INF("Interface %d UP", net_if_get_by_iface(iface));
 
         network_set_state(NETWORK_STATE_CONNECTING);
         break;
 
     case NET_EVENT_IF_DOWN:
-        printk("[NET] Interface %d DOWN\n",
-               net_if_get_by_iface(iface));
+        LOG_INF("Interface %d DOWN", net_if_get_by_iface(iface));
 
         network_set_state(NETWORK_STATE_DISCONNECTED);
         break;
@@ -174,7 +174,7 @@ int network_manager_init(void)
     iface = net_if_get_default();
 
     if (iface == NULL) {
-        printk("[NET] No network interface found\n");
+        LOG_ERR("No network interface found");
         return -ENODEV;
     }
 
@@ -198,7 +198,7 @@ int network_manager_init(void)
     net_mgmt_add_event_callback(&iface_cb);
 
     /* Start asynchronous DHCPv4 address acquisition */
-    printk("[NET] Starting DHCPv4 client\n");
+    LOG_INF("Starting DHCPv4 client");
     net_dhcpv4_start(iface);
 
     return 0;

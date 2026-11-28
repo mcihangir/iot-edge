@@ -1,81 +1,61 @@
-/*
+/**
  * Copyright (c) 2016 Intel Corporation
  *
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * @file main.c
+ * @brief IoT-Edge application entry point and module initialization.
+ * @author Mehmet Cihangir
+ * @date 2026-11-28
  */
 
-#include <stdio.h>
 #include <zephyr/kernel.h>
-#include <zephyr/drivers/gpio.h>
+#include <zephyr/logging/log.h>
+
 #ifdef CONFIG_APP_PWM_LED
-#include "app_pwm.h"
+#include "pwm_led.h"
 #endif
+
 #ifdef CONFIG_APP_NETWORKING
 #include "network_manager.h"
 #endif
 
+#ifdef CONFIG_APP_TCP_CLIENT
+#include "tcp_client.h"
+#endif
 
+LOG_MODULE_REGISTER(main, CONFIG_APP_LOG_LEVEL);
+
+/**
+ * @brief IoT-Edge application entry point.
+ *
+ * @details Initializes enabled application modules
+ *          according to the Kconfig configuration.
+ *
+ * @return 0 on success, negative error code on failure.
+ */
 int main(void)
 {
-    printk("IoT-Edge Application Started\n");
+    LOG_INF("IoT-Edge application started");
 
 #ifdef CONFIG_APP_NETWORKING
     network_manager_init();
 #endif
 
+#ifdef CONFIG_APP_TCP_CLIENT
+    tcp_client_init();
+#endif
+
 #ifdef CONFIG_APP_PWM_LED
-    int ret = app_pwm_init();
+    int ret = pwm_led_init();
 
     if (ret < 0) {
-        printk("PWM initialization failed: %d\n", ret);
+        LOG_ERR("PWM LED initialization failed: %d", ret);
         return ret;
     }
 #endif
 
+    LOG_INF("Application initialization completed");
+
     return 0;
 }
-
-#ifdef CONFIG_APP_NETWORKING
-
-/**
- * @brief Test network readiness synchronization.
- *
- * @param p1 Pointer to the thread name.
- * @param p2 Unused.
- * @param p3 Unused.
- */
-static void network_test_thread(void *p1, void *p2, void *p3)
-{
-    const char *name = p1;
-    int ret;
-
-    ARG_UNUSED(p2);
-    ARG_UNUSED(p3);
-
-    printk("[%s] Waiting for network...\n", name);
-
-    ret = network_manager_wait_ready(K_FOREVER);
-
-    if (ret == 0) {
-        printk("[%s] Network is ready!\n", name);
-    } else {
-        printk("[%s] Wait failed: %d\n", name, ret);
-    }
-}
-
-K_THREAD_DEFINE(network_test1_tid, 1024,
-                network_test_thread,
-                "TEST1", NULL, NULL,
-                6, 0, 0);
-
-K_THREAD_DEFINE(network_test2_tid, 1024,
-                network_test_thread,
-                "TEST2", NULL, NULL,
-                5, 0, 0);
-
-K_THREAD_DEFINE(network_test3_tid, 1024,
-                network_test_thread,
-                "TEST3", NULL, NULL,
-                7, 0, 0);
-
-#endif

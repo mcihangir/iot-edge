@@ -10,25 +10,40 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(iot_edge)
 
 # Application header files
-target_include_directories(app PRIVATE include)
+target_include_directories(app PRIVATE
+    include
+    src/network
+    src/peripherals
+)
 
-# Application source files
+# Application entry point
 target_sources(app PRIVATE
     src/main.c
-    src/uart_thread.c
-    src/led_thread.c
-    src/button_thread.c
-    src/temperature_work.c
+)
+
+# Peripheral modules
+target_sources(app PRIVATE
+    src/peripherals/uart_service.c
+    src/peripherals/gpio_led.c
+    src/peripherals/gpio_button.c
+)
+
+# Sensor modules
+target_sources(app PRIVATE
+    src/sensors/temperature_sensor.c
 )
 
 # Optional PWM LED support
-target_sources_ifdef(
-    CONFIG_APP_PWM_LED
-    app PRIVATE src/app_pwm.c
+target_sources_ifdef(CONFIG_APP_PWM_LED
+    app PRIVATE src/peripherals/pwm_led.c
 )
 
-# Optional NETWORKING support
-target_sources_ifdef(
-    CONFIG_APP_NETWORKING
+# Optional network management support
+target_sources_ifdef(CONFIG_APP_NETWORKING
     app PRIVATE src/network/network_manager.c
+)
+
+# Optional TCP client support
+target_sources_ifdef(CONFIG_APP_TCP_CLIENT
+    app PRIVATE src/network/tcp_client.c
 )
