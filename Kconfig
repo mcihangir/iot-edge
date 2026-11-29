@@ -58,3 +58,12 @@ config APP_CONFIG_SHELL
     help
       Enable shell commands for viewing and modifying
       application runtime configuration.
+
+config APP_HTTP_SERVER
+    bool "Enable HTTP Server"
+    depends on APP_NETWORKING
+    select HTTP_SERVER
+    default n
+    help
+      Enable the embedded HTTP server and web-based
+      device configuration interface.

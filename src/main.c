@@ -28,6 +28,8 @@
 #include "config_manager.h"
 #endif
 
+#include "http_server.h"
+
 LOG_MODULE_REGISTER(main, CONFIG_APP_LOG_LEVEL);
 
 /**
@@ -53,6 +55,10 @@ int main(void)
 
 #ifdef CONFIG_APP_NETWORKING
     network_manager_init();
+#endif
+
+#if defined(CONFIG_APP_HTTP_SERVER)
+    app_http_server_init();
 #endif
 
 #ifdef CONFIG_APP_TCP_CLIENT
