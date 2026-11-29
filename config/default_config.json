@@ -1,0 +1,16 @@
+{
+    "config_version": 1,
+    "tcp_client": {
+        "enabled": true,
+        "host": "192.168.1.100",
+        "port": 5000,
+        "connect_timeout_ms": 5000,
+        "reconnect_interval_ms": 10000
+    },
+    "tcp_server": {
+        "enabled": false,
+        "bind_address": "0.0.0.0",
+        "port": 6000,
+        "max_clients": 3
+    }
+}

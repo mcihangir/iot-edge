@@ -24,6 +24,10 @@
 #include "tcp_client.h"
 #endif
 
+#ifdef CONFIG_APP_CONFIG_MANAGER
+#include "config_manager.h"
+#endif
+
 LOG_MODULE_REGISTER(main, CONFIG_APP_LOG_LEVEL);
 
 /**
@@ -37,6 +41,15 @@ LOG_MODULE_REGISTER(main, CONFIG_APP_LOG_LEVEL);
 int main(void)
 {
     LOG_INF("IoT-Edge application started");
+    int ret; 
+
+#ifdef CONFIG_APP_CONFIG_MANAGER
+    int config_ret = config_manager_init();
+    if (config_ret < 0) {
+        LOG_ERR("Configuration Manager initialization failed: %d", config_ret);
+        return config_ret;
+    }
+ #endif
 
 #ifdef CONFIG_APP_NETWORKING
     network_manager_init();
@@ -47,8 +60,7 @@ int main(void)
 #endif
 
 #ifdef CONFIG_APP_PWM_LED
-    int ret = pwm_led_init();
-
+    ret = pwm_led_init();
     if (ret < 0) {
         LOG_ERR("PWM LED initialization failed: %d", ret);
         return ret;

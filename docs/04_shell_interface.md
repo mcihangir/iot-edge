@@ -1,0 +1,184 @@
+# 04 — Shell Interface
+
+**Project:** IoT-Edge · Zephyr v4.3.0  
+**Status:** Completed baseline; SHOW, generic GET and SET hardware tested.
+
+## 1. Purpose
+
+Provide a lightweight local diagnostic and configuration interface over the existing UART shell. Change runtime parameters without rebuilding or flashing firmware. The application adds commands to Zephyr's existing shell; it does not implement a separate shell or thread.
+
+![Shell architecture](assets/shell_interface/architecture.svg)
+
+## 2. Optional build integration
+
+```kconfig
+config APP_CONFIG_SHELL
+    bool "Enable application configuration shell"
+    depends on APP_CONFIG_MANAGER
+    depends on SHELL
+    default n
+    help
+      Enable shell commands for viewing and modifying
+      application runtime configuration.
+```
+
+```ini
+CONFIG_APP_CONFIG_SHELL=y
+```
+
+```cmake
+target_sources_ifdef(CONFIG_APP_CONFIG_SHELL
+    app PRIVATE src/config_manager/config_shell.c
+)
+```
+
+Kconfig defines the feature and its dependencies; prj.conf enables it; CMake conditionally compiles the source. `CONFIG_SHELL` enables the OS shell itself. Disabling only the application symbol leaves existing Zephyr commands available. No application `#ifdef` is needed because the entire source file is conditional.
+
+## 3. Registering a root command
+
+`src/config_manager/config_shell.c`:
+
+```c
+/**
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * @file config_shell.c
+ * @brief Shell interface for application configuration management.
+ * @author Mehmet Cihangir
+ * @date 2026-11-29
+ */
+#include <zephyr/shell/shell.h>
+
+/**
+ * @brief Handle the application configuration shell command.
+ * @param shell Pointer to the shell instance.
+ * @param argc Number of command arguments.
+ * @param argv Array of command arguments.
+ * @return 0 on success.
+ */
+static int cmd_config(const struct shell *shell, size_t argc, char **argv)
+{
+    ARG_UNUSED(argc);
+    ARG_UNUSED(argv);
+    shell_print(shell, "Configuration Manager Shell");
+    return 0;
+}
+
+SHELL_CMD_REGISTER(config,
+                   NULL,
+                   "Application configuration management",
+                   cmd_config);
+```
+
+| Macro argument | Meaning |
+|---|---|
+| config | Root command name |
+| NULL | No subcommand set yet |
+| Help string | Description displayed by help |
+| cmd_config | Handler function |
+
+Registration is static at build time; no explicit registration call in main is required. Zephyr dispatches the command from its shell context.
+
+## 4. Handler signature
+
+```c
+static int cmd_config(const struct shell *shell, size_t argc, char **argv)
+```
+
+| Element | Meaning |
+|---|---|
+| static | Function has internal linkage within this C file |
+| int | Return status; zero success, negative errno for failure |
+| const struct shell *shell | Shell instance used for output; do not modify the instance directly |
+| size_t argc | Number of arguments passed to this handler |
+| char **argv | Array of pointers to argument strings |
+
+For a root handler receiving `config set tcp_client port 8080` directly, `argc` is 5 and the argument layout is:
+
+| Index | String |
+|---:|---|
+| 0 | config |
+| 1 | set |
+| 2 | tcp_client |
+| 3 | port |
+| 4 | 8080 |
+
+With registered subcommands, the invoked handler receives arguments relative to its command, not necessarily the root. Always check argc before indexing argv. `ARG_UNUSED` suppresses unused-parameter warnings during the initial test.
+
+Use `shell_print()` for normal responses and `shell_error()` for errors. These target the invoking shell instance, unlike general application logging.
+
+## 5. Final command hierarchy
+
+![Command tree](assets/shell_interface/command_tree.svg)
+
+```c
+SHELL_STATIC_SUBCMD_SET_CREATE(config_subcommands,
+    SHELL_CMD_ARG(show, NULL, "Display runtime configuration", cmd_config_show, 1, 0),
+    SHELL_CMD_ARG(get, NULL, "Read runtime configuration: <service> <parameter>", cmd_config_get, 3, 0),
+    SHELL_CMD_ARG(set, NULL, "Modify runtime configuration: <service> <parameter> <value>", cmd_config_set, 4, 0),
+    SHELL_SUBCMD_SET_END
+);
+SHELL_CMD_REGISTER(config, &config_subcommands,
+                   "Application configuration management", NULL);
+```
+
+The root displays help. GET receives three arguments including `get`; SET receives four including `set`.
+
+## 6. Generic parameter descriptors
+
+Private headers `config_param_descr.h` and `config_param_tables.h` define shared metadata: name, type, byte offset and field size. Macros `CONFIG_PARAM_BOOL`, `CONFIG_PARAM_INT32` and `CONFIG_PARAM_STRING` use stringification, `offsetof` and `sizeof` to derive metadata from C structures. The tables cover all nine TCP client/server fields. These are separate from the JSON parsing descriptors.
+
+`find_param()` resolves a parameter name. `set_param()` converts shell text into a typed field in a local snapshot; the service setter validates and commits it. `get_param()` reads the field from a getter snapshot, checks descriptor bounds and field size, and prints BOOL, INT32 or a bounded NUL-terminated STRING. Numeric and boolean reads use memcpy to local typed variables. SHOW uses typed snapshots for both services.
+
+Generic behavior is at the parameter level: adding MQTT requires a new service struct, descriptors, validation, typed APIs and service dispatch. Existing conversions can be reused for the three supported types.
+
+## 7. Verified terminal examples
+
+```text
+uart:~$ config set tcp_client port 5050
+tcp_client.port updated: 5050
+uart:~$ config get tcp_client port
+5050
+uart:~$ config get tcp_client enabled
+true
+uart:~$ config get tcp_client host
+192.168.1.100
+uart:~$ config get tcp_server max_clients
+3
+uart:~$ config get tcp_server bind_address
+0.0.0.0
+uart:~$ config get tcp_client unknown
+Unsupported parameter: unknown
+uart:~$ config get mqtt_client port
+Unsupported service: mqtt_client
+```
+
+| Hardware test | Result |
+|---|---|
+| SET all nine parameters and SHOW | PASS |
+| Invalid boolean and IPv4 | PASS (-22) |
+| Invalid port and max clients | PASS (-34) |
+| Unknown SET parameter | PASS |
+| Configuration unchanged after rejected updates | PASS |
+| GET BOOL, INT32, STRING across both services | PASS |
+| GET unknown parameter and service | PASS |
+| SET followed by GET and SHOW | PASS |
+| Clean startup after removing temporary main test | PASS |
+
+Not every GET field was individually exercised; all three supported types and both service paths were covered.
+
+## 8. Memory and operational considerations
+
+Handlers execute in the existing shell thread. Local snapshots consume stack; no new application shell thread is required. A build before GET was added reported 245684 bytes Flash and 71712 bytes RAM; this is total firmware usage, not isolated shell overhead. Final GET footprint, stack high-water usage and shell-disabled build remain unmeasured.
+
+Runtime changes are volatile. The default JSON is loaded at boot. No automatic live service reconfiguration is implemented. A getter/setter pair is not an atomic read-modify-write transaction; coordinate writers when introducing HTTP alongside shell. SHOW obtains two separate service snapshots, not one atomic global snapshot.
+
+## 9. Next steps
+
+The baseline shell is complete. Chapter 05 will introduce the HTTP server and browser configurator using the same configuration APIs. Persistence (NVS), Zbus notifications and live service updates are deferred. Do not expose unauthenticated configuration writes to untrusted networks.
+
+## References
+
+- [Zephyr Shell documentation](https://docs.zephyrproject.org/latest/services/shell/index.html)
+- [Zephyr v4.3.0 shell header](https://github.com/zephyrproject-rtos/zephyr/blob/v4.3.0/include/zephyr/shell/shell.h)
+- [Configuration Manager](03_configuration_manager.md)

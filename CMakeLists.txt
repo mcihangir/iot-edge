@@ -47,3 +47,31 @@ target_sources_ifdef(CONFIG_APP_NETWORKING
 target_sources_ifdef(CONFIG_APP_TCP_CLIENT
     app PRIVATE src/network/tcp_client.c
 )
+
+# Optional Application Configuration Manager
+target_sources_ifdef(CONFIG_APP_CONFIG_MANAGER
+    app PRIVATE src/config_manager/config_manager.c
+                src/config_manager/config_validation.c
+
+)
+
+# Embed default JSON configuration into firmware
+if(CONFIG_APP_CONFIG_MANAGER)
+
+    # This is a CMake function to convert json file to inc file which contains hex vals
+    generate_inc_file_for_target(
+        app
+        ${CMAKE_CURRENT_SOURCE_DIR}/config/default_config.json
+        ${CMAKE_CURRENT_BINARY_DIR}/default_config.inc
+    )
+
+    target_include_directories(app PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
+    )
+
+endif()
+
+# Optional Application Configuration Shell
+target_sources_ifdef(CONFIG_APP_CONFIG_SHELL
+    app PRIVATE src/config_manager/config_shell.c
+)

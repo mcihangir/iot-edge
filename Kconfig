@@ -40,3 +40,21 @@ config APP_TCP_CLIENT
     default n
     help
       Enable the TCP client module for the IoT Edge application.
+
+config APP_CONFIG_MANAGER
+    bool "Enable application configuration manager"
+    select JSON_LIBRARY
+    select EVENTS    
+    default n
+    help
+      Enable centralized application configuration management
+      using JSON-based default and runtime configurations.      
+
+config APP_CONFIG_SHELL
+    bool "Enable application configuration shell"
+    depends on APP_CONFIG_MANAGER
+    depends on SHELL
+    default n
+    help
+      Enable shell commands for viewing and modifying
+      application runtime configuration.
