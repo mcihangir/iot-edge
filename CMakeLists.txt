@@ -9,82 +9,131 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 
 project(iot_edge)
 
-# Application header files
+# ============================================================
+# Application Include Directories
+# ============================================================
+
 target_include_directories(app PRIVATE
     include
     src/network
     src/peripherals
+    ${CMAKE_CURRENT_BINARY_DIR}
 )
 
-# Application entry point
+# ============================================================
+# Application Entry Point
+# ============================================================
+
 target_sources(app PRIVATE
     src/main.c
 )
 
-# Peripheral modules
+# ============================================================
+# System
+# ============================================================
+
 target_sources(app PRIVATE
+    src/system/system_info.c
+)
+
+# ============================================================
+# Configuration Manager
+# ============================================================
+
+target_sources(app PRIVATE
+    src/config_manager/config_manager.c
+)
+
+# Embed default JSON configuration
+generate_inc_file_for_target(
+    app
+    ${CMAKE_CURRENT_SOURCE_DIR}/config/default_config.json
+    ${CMAKE_CURRENT_BINARY_DIR}/default_config.inc
+)
+
+# ============================================================
+# Shell
+# ============================================================
+
+target_sources_ifdef(CONFIG_APP_CONFIG_SHELL
+    app PRIVATE
+    src/shell/shell_config.c
+)
+
+# ============================================================
+# Inter-Process Communication (IPC)
+# ============================================================
+
+target_sources_ifdef(CONFIG_ZBUS
+    app PRIVATE
+    src/ipc/app_zbus.c
+)
+
+# ============================================================
+# Peripherals
+# ============================================================
+
+target_sources(app PRIVATE
+    src/peripherals/app_io.c
     src/peripherals/uart_service.c
     src/peripherals/gpio_led.c
     src/peripherals/gpio_button.c
 )
 
-# Sensor modules
-target_sources(app PRIVATE
-    src/sensors/temperature_sensor.c
-)
-
-# Optional PWM LED support
 target_sources_ifdef(CONFIG_APP_PWM_LED
     app PRIVATE
     src/peripherals/pwm_led.c
 )
 
-# Optional Network Manager
+# ============================================================
+# Sensors
+# ============================================================
+
+target_sources(app PRIVATE
+    src/sensors/temperature_sensor.c
+    src/sensors/gnss.c
+)
+
+# ============================================================
+# Connectivity
+# ============================================================
+
+# Future Ethernet, Wi-Fi and Cellular connectivity modules.
+
+# ============================================================
+# Network Management
+# ============================================================
+
 target_sources_ifdef(CONFIG_APP_NETWORKING
     app PRIVATE
     src/network/network_manager.c
 )
 
-# Optional TCP Client
+# ============================================================
+# Telemetry Manager
+# ============================================================
+
+target_sources(app PRIVATE
+    src/telemetry/telemetry_manager.c
+)
+
+# ============================================================
+# Services - TCP
+# ============================================================
+
 target_sources_ifdef(CONFIG_APP_TCP_CLIENT
     app PRIVATE
-    src/network/tcp/tcp_client.c
+    src/services/tcp/tcp_client.c
 )
 
-# Optional Application Configuration Manager
-target_sources_ifdef(CONFIG_APP_CONFIG_MANAGER
-    app PRIVATE
-    src/config_manager/config_manager.c
-    src/config_manager/config_validation.c
-)
+# ============================================================
+# Services - HTTP
+# ============================================================
 
-# Embed default JSON configuration into firmware
-if(CONFIG_APP_CONFIG_MANAGER)
-
-    # Convert JSON configuration into a hexadecimal byte sequence
-    generate_inc_file_for_target(
-        app
-        ${CMAKE_CURRENT_SOURCE_DIR}/config/default_config.json
-        ${CMAKE_CURRENT_BINARY_DIR}/default_config.inc
-    )
-
-    target_include_directories(app PRIVATE
-        ${CMAKE_CURRENT_BINARY_DIR}
-    )
-
-endif()
-
-# Optional Application Configuration Shell
-target_sources_ifdef(CONFIG_APP_CONFIG_SHELL
-    app PRIVATE
-    src/config_manager/config_shell.c
-)
-
-# Optional HTTP Server
 if(CONFIG_APP_HTTP_SERVER)
 
     target_sources(app PRIVATE
-        src/network/http/http_server.c
+        src/services/http/http_server.c
     )
 
     # HTTP service resource linker section
@@ -98,7 +147,7 @@ if(CONFIG_APP_HTTP_SERVER)
     set(WEB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/web)
     set(GEN_DIR ${ZEPHYR_BINARY_DIR}/include/generated)
 
-    # Generate compressed HTML resource
+    # Generate compressed web resources
     generate_inc_file_for_target(
         app
         ${WEB_DIR}/index.html
@@ -106,7 +155,6 @@ if(CONFIG_APP_HTTP_SERVER)
         --gzip
     )
 
-    # Generate compressed CSS resource
     generate_inc_file_for_target(
         app
         ${WEB_DIR}/style.css
@@ -114,7 +162,6 @@ if(CONFIG_APP_HTTP_SERVER)
         --gzip
     )
 
-    # Generate compressed JavaScript resource
     generate_inc_file_for_target(
         app
         ${WEB_DIR}/app.js
@@ -122,7 +169,6 @@ if(CONFIG_APP_HTTP_SERVER)
         --gzip
     )
 
-    # Generated web resource headers
     target_include_directories(app PRIVATE
         ${GEN_DIR}
     )
@@ -130,3 +176,20 @@ if(CONFIG_APP_HTTP_SERVER)
     zephyr_linker_sources(SECTIONS sections-rom.ld)
 
 endif()
+
+# ============================================================
+# Services - MQTT
+# ============================================================
+
+target_sources_ifdef(CONFIG_APP_MQTT_CLIENT
+    app PRIVATE
+    src/services/mqtt/mqtt_client.c
+)
+
+# Future MQTT client support.
+
+# ============================================================
+# Services - FTP
+# ============================================================
+
+# Future FTP client support.

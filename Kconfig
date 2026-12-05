@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-mainmenu "MC Blinky Application"
+mainmenu "IoT Edge Application"
 
 source "Kconfig.zephyr"
 
@@ -9,7 +9,7 @@ config APP_LOG_LEVEL
     range 0 4
     default 3
     help
-      Sets the logging level for the IoT-Edge application.
+      Sets the logging level for the IoT Edge application.
       0: Disabled
       1: Error
       2: Warning
@@ -41,18 +41,19 @@ config APP_TCP_CLIENT
     help
       Enable the TCP client module for the IoT Edge application.
 
-config APP_CONFIG_MANAGER
-    bool "Enable application configuration manager"
-    select JSON_LIBRARY
-    select EVENTS    
+config APP_CONFIG_RUNTIME
+    bool "Enable runtime configuration management"
+    select EVENTS
     default n
     help
-      Enable centralized application configuration management
-      using JSON-based default and runtime configurations.      
+      Enable runtime configuration updates, JSON access,
+      field-based access and configuration change events.
+      When disabled, only default configuration loading
+      and read-only structure access are available.
 
 config APP_CONFIG_SHELL
     bool "Enable application configuration shell"
-    depends on APP_CONFIG_MANAGER
+    depends on APP_CONFIG_RUNTIME
     depends on SHELL
     default n
     help
@@ -60,10 +61,19 @@ config APP_CONFIG_SHELL
       application runtime configuration.
 
 config APP_HTTP_SERVER
-    bool "Enable HTTP Server"
+    bool "Enable HTTP server"
     depends on APP_NETWORKING
     select HTTP_SERVER
     default n
     help
       Enable the embedded HTTP server and web-based
-      device configuration interface.
+      device management interface.
+
+config APP_MQTT_CLIENT
+    bool "Enable application MQTT client"
+    depends on APP_NETWORKING
+    select MQTT_LIB
+    select DNS_RESOLVER
+    default y
+    help
+      Enable the application MQTT client service.

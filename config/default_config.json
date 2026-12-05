@@ -1,7 +1,14 @@
 {
-    "config_version": 1,
-    "tcp_client": {
+    "version": 1,
+    "telemetry": {
         "enabled": true,
+        "gnss_interval_ms": 10000,
+        "sensors_interval_ms": 20000,
+        "io_interval_ms": 30000,
+        "system_interval_ms": 60000
+    },
+    "tcp_client": {
+        "enabled": false,
         "host": "192.168.1.100",
         "port": 5000,
         "connect_timeout_ms": 5000,
@@ -12,5 +19,15 @@
         "bind_address": "0.0.0.0",
         "port": 6000,
         "max_clients": 3
+    },
+    "mqtt_client": {
+        "enabled": true,
+        "host": "test.mosquitto.org",
+        "port": 1883,
+        "client_id": "iot-edge-h563zi-test-8f31",
+        "publish_topic": "iot-edge/h563zi-test-8f31/telemetry",
+        "subscribe_topic": "iot-edge/h563zi-test-8f31/command",
+        "keepalive_sec": 60,
+        "reconnect_interval_ms": 10000
     }
 }
