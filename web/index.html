@@ -1,1 +1,52 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>IoT Edge</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head><body><header><strong>◈ IoT Edge</strong><span id="connection">JavaScript not started</span></header><div class="layout"><nav id="nav" aria-label="Management navigation"><h2>Overview</h2><button type="button" class="active">Dashboard</button><h2>Configuration</h2><button type="button">System</button><button type="button">Network</button><button type="button">TCP Client</button><button type="button">TCP Server</button><button type="button">MQTT</button><button type="button">HTTP Client</button><button type="button">FTP</button><h2>Hardware</h2><button type="button">I/O Control</button><h2>Maintenance</h2><button type="button">Diagnostics</button><button type="button">Maintenance</button></nav><main><h1 id="heading">Dashboard</h1><p class="muted" id="breadcrumb"></p><div id="content"><div class="cards"><div class="tile"><span>Network status</span><strong>—</strong></div><div class="tile"><span>Uptime</span><strong>—</strong></div><div class="tile"><span>MCU temperature</span><strong>—</strong></div><div class="tile"><span>IP address</span><strong>—</strong></div></div><section class="panel"><h2>Service Status</h2><p>Waiting for JavaScript initialization.</p></section></div><p id="message" role="status"></p></main></div><footer>Designed by Mehmet Cihangir</footer></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>IoT Edge</title>
+    <link rel="stylesheet" href="/style.css">
+    <script defer src="/app.js"></script>
+</head>
+<body>
+    <header><strong>◈ IoT Edge</strong><span id="connection">Waiting for device API</span></header>
+    <div class="layout">
+        <nav id="nav" aria-label="Management navigation">
+            <section class="nav-group" aria-label="Overview">
+                <h2>Overview</h2>
+                <button type="button" data-page="Dashboard" class="active" aria-current="page">Dashboard</button>
+            </section>
+            <section class="nav-group" aria-label="Configuration">
+                <h2>Configuration</h2>
+                <button type="button" data-page="System">System</button>
+                <button type="button" data-page="Network">Network</button>
+                <button type="button" data-page="Telemetry">Telemetry</button>
+            </section>
+            <section class="nav-group" aria-label="Services">
+                <h2>Services</h2>
+                <button type="button" data-page="TCP Client">TCP Client</button>
+                <button type="button" data-page="TCP Server">TCP Server</button>
+                <button type="button" data-page="UDP">UDP</button>
+                <button type="button" data-page="MQTT Client">MQTT Client</button>
+                <button type="button" data-page="HTTP Client">HTTP Client</button>
+                <button type="button" data-page="FTP Client">FTP Client</button>
+            </section>
+            <section class="nav-group" aria-label="Hardware">
+                <h2>Hardware</h2>
+                <button type="button" data-page="I/O Control">I/O Control</button>
+            </section>
+            <section class="nav-group" aria-label="Maintenance">
+                <h2>Maintenance</h2>
+                <button type="button" data-page="Diagnostics">Diagnostics</button>
+                <button type="button" data-page="Maintenance">Maintenance</button>
+            </section>
+        </nav>
+        <main>
+            <h1 id="heading">Dashboard</h1>
+            <p class="muted" id="breadcrumb">IoT Edge / Dashboard</p>
+            <div id="content"><section class="panel">Waiting for JavaScript initialization.</section></div>
+            <p id="message" role="status" aria-live="polite"></p>
+        </main>
+    </div>
+    <footer>Designed by Mehmet Cihangir</footer>
+</body>
+</html>

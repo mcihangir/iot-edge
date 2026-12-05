@@ -14,7 +14,7 @@ The STM32H563 integrates an Ethernet MAC (Media Access Control). An external LAN
 
 RMII supports 10/100 Mbps Ethernet using two-bit transmit and receive data paths and a 50 MHz reference clock. MDIO and MDC provide a separate PHY management interface.
 
-![Ethernet MAC-to-PHY interface](assets/ethernet-rmii.png)
+![Ethernet MAC-to-PHY interface](assets/networking/ethernet-rmii.png)
 
 | Signal | STM32 pin | Direction (relative to MAC) | Purpose |
 | --- | --- | --- | --- |
@@ -44,7 +44,7 @@ TX_EN indicates valid transmit data; CRS_DV combines carrier sense and receive d
 
 ### 2.3 Ethernet data path versus management path
 
-![Ethernet data and management paths](assets/ethernet-paths.png)
+![Ethernet data and management paths](assets/networking/ethernet-paths.png)
 
 MDIO/MDC is analogous to a register-access control bus, not a second Ethernet data interface. A successful PHY register access does not establish that frame transmission, IP addressing or TCP connectivity works. Conversely, a negotiated physical link does not imply that DHCP has succeeded.
 
@@ -54,7 +54,7 @@ The MAC typically transfers frames using DMA descriptors and buffers in RAM. The
 
 Zephyr describes hardware through a hierarchy of SoC, board and application Devicetree files.
 
-![Devicetree hierarchy](assets/devicetree-hierarchy.png)
+![Devicetree hierarchy](assets/networking/devicetree-hierarchy.png)
 
 - **SoC DTSI:** Defines the integrated peripheral resources, including register addresses, interrupts, clocks and compatible properties.
 - **Board common DTSI:** Describes hardware shared by board variants.
@@ -170,11 +170,11 @@ The board already supplies these definitions. Repeating the status explicitly do
 
 ## 4. Software architecture and driver selection
 
-![Networking software stack](assets/network-stack.png)
+![Networking software stack](assets/networking/network-stack.png)
 
 The SoC definition in `dts/arm/st/h5/stm32h563.dtsi` declares the MAC with `compatible = "st,stm32h7-ethernet", "st,stm32-ethernet"`, interrupt 106 and AHB1 TX/RX clocks. The H7-compatible string describes peripheral compatibility, not the MCU family. The SoC defaults to disabled; the board enables it.
 
-![Build-time driver selection](assets/driver-selection.png)
+![Build-time driver selection](assets/networking/driver-selection.png)
 
 In `drivers/ethernet/Kconfig.stm32_hal`, `ETH_STM32_HAL` defaults to y when its dependencies are met, including `DT_HAS_ST_STM32_ETHERNET_ENABLED`. It selects STM32 HAL Ethernet, HWINFO and PINCTRL. The HAL API choice permits V2 for STM32H5; V1 is restricted to F1/F2.
 
@@ -256,7 +256,7 @@ Kconfig resolves feature values; CMake uses those values to construct the build 
 
 ### 4.4 Runtime networking layers
 
-![Protocol encapsulation](assets/protocol-encapsulation.png)
+![Protocol encapsulation](assets/networking/protocol-encapsulation.png)
 
 | Layer | Responsibility |
 | --- | --- |
@@ -375,70 +375,23 @@ target_sources_ifdef(CONFIG_APP_NETWORKING app
 
 Guard calls from `main.c` with `#if defined(CONFIG_APP_NETWORKING)`. Do not add a nonexistent source to CMake.
 
-## 6. DHCP and network manager (next implementation)
+## 6. DHCP and Network Manager — implemented
 
-Suggested files:
+`src/network/network_manager.c` owns the default interface readiness state. It registers persistent DHCP/interface callbacks, starts DHCP and exposes `network_manager_init()`, `network_manager_get_state()` and `network_manager_wait_ready(k_timeout_t timeout)` through `include/network_manager.h`.
 
-```text
-src/network/network_manager.c
-include/network_manager.h
-```
+![DHCP lifecycle](assets/networking/dhcp-lifecycle.png)
 
-The manager should obtain the intended Ethernet interface, register a DHCP-bound event callback, start DHCP and publish network readiness to other application components. For the initial single-interface board, `net_if_get_default()` is sufficient; select the Ethernet interface explicitly when adding cellular or other interfaces.
+| State | Meaning |
+|---|---|
+| DISCONNECTED (0) | Interface down; READY bit cleared |
+| CONNECTING (1) | Interface coming up / acquiring address |
+| READY (2) | DHCP bound on an up interface; READY bit posted |
 
-```c
-#include <zephyr/net/net_if.h>
-#include <zephyr/net/net_mgmt.h>
-#include <zephyr/net/net_event.h>
-#include <zephyr/net/dhcpv4.h>
-#include <zephyr/sys/printk.h>
-#include <errno.h>
+State is atomic; the readiness event is level-like, not a queued message. The callbacks filter on `net_if_get_default()`. READY does not mean Internet, DNS or broker reachability. MQTT checks readiness before connecting and handles transport errors separately. The existing TCP prototype waits for READY before its single connection attempt.
 
-static struct net_mgmt_event_callback dhcp_cb;
+The archived `prj.conf` enables `CONFIG_NET_DHCPV4`, `CONFIG_DNS_RESOLVER`, `CONFIG_DNS_RESOLVER_AUTO_INIT`, `CONFIG_NET_DHCPV4_OPTION_DNS_ADDRESS` and `CONFIG_ZVFS_EVENTFD_MAX=4`. DHCP lease and DNS resolution were observed on target on 5 December. See [MQTT troubleshooting](07_mqtt_service.md#10-dns-and-eventfd-troubleshooting) for the eventfd diagnosis.
 
-static void dhcp_handler(struct net_mgmt_event_callback *cb,
-                         uint64_t event, struct net_if *iface)
-{
-    ARG_UNUSED(cb);
-    ARG_UNUSED(iface);
-    if (event == NET_EVENT_IPV4_DHCP_BOUND) {
-        printk("DHCP lease acquired\n");
-    }
-}
-
-int network_manager_init(void)
-{
-    struct net_if *iface = net_if_get_default();
-    if (!iface) {
-        return -ENODEV;
-    }
-    net_mgmt_init_event_callback(&dhcp_cb, dhcp_handler,
-                                 NET_EVENT_IPV4_DHCP_BOUND);
-    net_mgmt_add_event_callback(&dhcp_cb);
-    net_dhcpv4_start(iface);
-    return 0;
-}
-```
-
-This is a proposed initial implementation, not tested code. Call once from application initialization; do not start DHCP twice if another initialization mechanism already starts it. Declare `int network_manager_init(void);` in the header. A production manager should handle link loss, address changes and readiness synchronization before starting TCP/MQTT.
-
-### DHCP lifecycle and readiness
-
-![DHCP lifecycle](assets/dhcp-lifecycle.png)
-
-DHCP normally follows Discover, Offer, Request and Acknowledge (DORA). The client uses UDP port 68 and the server uses UDP port 67. A successful lease may supply an IPv4 address, subnet mask, default gateway and DNS information. A cable link is only the first prerequisite; a DHCP-bound event indicates address acquisition, not necessarily Internet or broker reachability.
-
-| API | Responsibility |
-| --- | --- |
-| `net_if_get_default()` | Obtain the default Zephyr network interface. |
-| `net_mgmt_init_event_callback()` | Initialize persistent callback storage and event mask. |
-| `net_mgmt_add_event_callback()` | Register the callback before starting DHCP. |
-| `net_dhcpv4_start()` | Start DHCP asynchronously on the selected interface. |
-| `NET_EVENT_IPV4_DHCP_BOUND` | Notify the application that a DHCP lease has been bound. |
-
-The callback object must remain valid after initialization returns. Register before starting DHCP to avoid missing the initial event. Keep callbacks short; hand off longer work to a thread or workqueue. A future network manager should track link loss, address removal and reconnect behavior. A semaphore can notify a waiting worker; persistent readiness state is also needed because a semaphore alone does not represent subsequent disconnection.
-
-The example is intentionally minimal. It does not yet filter events by interface, expose a readiness API, handle lease loss or implement a reconnect policy. These are future implementation requirements, not completed features.
+Current scope is the default Ethernet interface, not a multi-interface policy. Test cable removal, renewed leases, interface-up races, and DNS failure. Static IP, cellular PPP and Wi-Fi remain future work.
 
 ## 7. Enable and disable policy
 
@@ -453,7 +406,7 @@ Kconfig cannot directly change Devicetree status. Disabling APP_NETWORKING alone
 
 ### Optional paired build profiles
 
-![Feature configuration layers](assets/feature-configuration.png)
+![Feature configuration layers](assets/networking/feature-configuration.png)
 
 For a single build-time selection, maintain paired software and hardware profiles rather than expecting Kconfig to rewrite Devicetree. For example, `conf/network-off.conf` can set `CONFIG_APP_NETWORKING=n` and `CONFIG_NETWORKING=n`, and `boards/network-off.overlay` can set MAC, MDIO and PHY statuses to `disabled`. Keep networking-dependent explicit `y` assignments out of the off profile and common configuration to avoid unmet-dependency warnings. Select both files together in the build configuration; ensure the off overlay is applied after the board overlay. The enabled profile supplies the native network settings and the application feature. This is a proposed organization, not a tested profile implementation.
 
@@ -497,46 +450,25 @@ Use separate build directories to avoid cached settings leaking between profiles
 
 ## 9. Project ownership and next milestones
 
-```text
-applications/iot-edge/
-├── boards/nucleo_h563zi.overlay  # Explicit hardware intent
-├── Kconfig                     # Application feature definitions
-├── prj.conf                    # Selected software features
-├── CMakeLists.txt              # Conditional application sources
-├── include/network_manager.h   # Proposed public API
-├── src/network/network_manager.c # Proposed implementation
-└── docs/ethernet.md            # This integration guide
-```
-
-The application owns its overlay and feature policy; upstream Zephyr owns the board definitions and Ethernet driver. Avoid modifying upstream board or driver sources merely to enable an existing peripheral. This keeps the project portable across Zephyr updates.
-
-The initial acceptance criteria are a successful build, a working Ethernet link, a DHCP lease and bidirectional IP connectivity. The subsequent TCP exercise will establish client/server socket behavior. MQTT will then publish die-temperature telemetry and subscribe to PWM commands. Internal queues and Zbus will decouple producers and consumers, and SMF can model connection/reconnection states. Cellular PPP or USB host integration will require explicit interface selection rather than assuming the default interface is Ethernet.
-
-The existing PWM and temperature functionality should continue working when networking is disabled. No TCP, MQTT, Zbus or SMF implementation is claimed in this document.
-
-Suggested commit after successful integration: `feat: add Ethernet networking and DHCP support`.
+The application owns policy, overlays and feature configuration; upstream Zephyr owns board definitions and drivers. The Ethernet/DHCP, HTTP and MQTT paths have been demonstrated. The TCP Client connection prototype is present; persistent reconnect and Zbus transmission are the next step. See [TCP Client](09_tcp_client.md). Future multi-interface selection and SMF remain planned. Keep sensor and PWM functionality independent of network availability.
 
 ## 10. Network behavior: from cable to application message
 
 When the RJ45 cable is connected to a DHCP-enabled switch/router, the PHY negotiates the link. The MAC and driver must be initialized and the interface administratively up. The DHCP client broadcasts its initial discovery because it does not yet have a usable address. Once the lease is bound, local communication can use ARP to resolve a next-hop IPv4 address to a MAC address. For a remote subnet, the next hop is normally the default gateway. DNS is needed only when resolving names, not when connecting to a known numeric address.
 
-For TCP, the client creates a stream socket and connects to a listening server. The server binds a local address/port, listens and accepts connections. TCP establishes a reliable ordered stream, but a successful `send()` does not prove that the remote application processed the message. Handle partial sends/receives, timeouts and connection closure. A TCP connection is not a message queue. MQTT adds topic-based messaging and protocol framing; a broker is required, and application code must handle connection maintenance and reconnection. These are future exercises, not completed code.
+For TCP, the client creates a stream socket and connects to a listening server. The server binds a local address/port, listens and accepts connections. TCP establishes a reliable ordered stream, but a successful `send()` does not prove that the remote application processed the message. Handle partial sends/receives, timeouts and connection closure. A TCP connection is not a message queue. MQTT adds topic-based messaging and protocol framing; a broker is required, and application code must handle connection maintenance and reconnection. MQTT publication is implemented; the TCP persistent data path is the next exercise.
 
-The network manager should eventually expose persistent readiness state, with separate states for physical link, IPv4 availability and broker connection. Temperature sampling and PWM control should remain independent of networking. A queue or Zbus channel can carry telemetry and commands between modules, avoiding direct coupling of sensor/PWM code to socket callbacks. SMF can represent connection state transitions. When cellular interfaces are introduced, explicitly choose the intended interface and routing policy rather than assuming the default interface is Ethernet.
+The network manager already exposes readiness state; more granular link/address tracking and independent broker state reporting remain future improvements. Temperature sampling and PWM control should remain independent of networking. A queue or Zbus channel can carry telemetry and commands between modules, avoiding direct coupling of sensor/PWM code to socket callbacks. SMF can represent connection state transitions. When cellular interfaces are introduced, explicitly choose the intended interface and routing policy rather than assuming the default interface is Ethernet.
 
 ## 11. Integration safeguards and completion checklist
 
-- [ ] Keep the existing GPIO, UART, sensor and PWM configuration intact.
-- [ ] Enable the MAC, MDIO and PHY in the application overlay.
-- [ ] Enable native Zephyr networking and IPv4/DHCP dependencies.
-- [ ] Build successfully before adding application networking sources.
-- [ ] Create the manager source and header before enabling its CMake entry.
-- [ ] Register persistent event callback storage before starting DHCP.
-- [ ] Confirm physical link, address acquisition and local IP connectivity.
-- [ ] Confirm networking-off build retains existing non-network functionality.
-- [ ] Implement and test TCP, then MQTT, separately.
+- [x] Ethernet build, interface up, DHCP lease and local HTTP connectivity demonstrated.
+- [x] DNS lookup and MQTT connection demonstrated after eventfd adjustment.
+- [ ] Re-test network-off build, link loss/recovery and DHCP renewal.
+- [ ] Measure network pools and socket/eventfd resources under simultaneous traffic.
+- [ ] Implement persistent TCP lifecycle, then verify other transports independently.
 
-A failed Ninja regeneration message is a consequence, not a root-cause diagnosis. The current session did not provide the first CMake/Kconfig error. Possible configuration failures include assigning a symbol with unmet dependencies or adding a missing source file to CMake, but neither is confirmed. A pristine build after configuration changes is appropriate; it cannot repair an invalid configuration by itself. No successful build or runtime test is claimed here.
+A Ninja regeneration error is a symptom; inspect the first CMake/Kconfig error. Use a pristine build after configuration changes, not as a substitute for fixing unmet dependencies.
 
 ## References
 

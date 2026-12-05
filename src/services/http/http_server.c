@@ -4,19 +4,19 @@
  * @file http_server.c
  * @brief Embedded HTTP server, web resources and REST API.
  * @author Mehmet Cihangir
- * @date 2026-12-04
+ * @date 2026-12-05
  */
 
 #include <stdint.h>
-#include <stdio.h>
 #include <errno.h>
+#include <string.h>
+
 #include <zephyr/kernel.h>
 #include <zephyr/net/http/server.h>
 #include <zephyr/net/http/service.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/net_ip.h>
 #include <zephyr/logging/log.h>
-#include <string.h>
 
 #include "config_manager.h"
 #include "http_server.h"
@@ -25,35 +25,36 @@
 #include "system_info.h"
 #include "gnss.h"
 #include "tcp_client.h"
+#include "json_schema.h"
 
 LOG_MODULE_REGISTER(http_server, CONFIG_APP_LOG_LEVEL);
 
-#define HTTP_SERVER_PORT          80
-#define HTTP_SERVER_BACKLOG       10
-#define HTTP_STATUS_BUFFER_SIZE   1024
-#define HTTP_CONFIG_REQUEST_BUFFER_SIZE 2048
+#define HTTP_SERVER_PORT                80
+#define HTTP_SERVER_BACKLOG             10
+#define HTTP_STATUS_BUFFER_SIZE         1024
 
 static uint16_t http_port = HTTP_SERVER_PORT;
+
 static uint8_t status_response[HTTP_STATUS_BUFFER_SIZE];
 static uint8_t system_info_response[512];
 static uint8_t gnss_response[512];
-static uint8_t tcp_client_config_response[2048];
-
-static char tcp_client_config_request[HTTP_CONFIG_REQUEST_BUFFER_SIZE];
-static size_t tcp_client_config_request_len;
 
 /* Embedded web resources */
+
 static const uint8_t index_html_gz[] = {
     #include "index.html.gz.inc"
 };
+
 static const uint8_t style_css_gz[] = {
     #include "style.css.gz.inc"
 };
+
 static const uint8_t app_js_gz[] = {
     #include "app.js.gz.inc"
 };
 
 /* Static resource descriptors */
+
 static struct http_resource_detail_static html_detail = {
     .common = {
         .type = HTTP_RESOURCE_TYPE_STATIC,
@@ -92,10 +93,9 @@ static struct http_resource_detail_static js_detail = {
  *
  * @return String representation of the network state.
  */
-static const char *get_network_state_string(void)
+static const char *network_get_state_string(void)
 {
     switch (network_manager_get_state()) {
-
     case NETWORK_STATE_DISCONNECTED:
         return "DISCONNECTED";
 
@@ -115,10 +115,10 @@ static const char *get_network_state_string(void)
  *
  * @return String representation of the TCP client state.
  */
-static const char *get_tcp_client_state_string(void)
+static const char *tcp_client_get_state_string(void)
 {
+#if defined(CONFIG_APP_TCP_CLIENT)
     switch (tcp_client_get_state()) {
-
     case TCP_CLIENT_STATE_IDLE:
         return "Idle";
 
@@ -140,35 +140,33 @@ static const char *get_tcp_client_state_string(void)
     default:
         return "Unknown";
     }
+#else
+    return "Unknown";
+#endif
 }
 
 /**
  * @brief Handle HTTP GET requests for device status.
  *
- * @param client HTTP client context.
- * @param status HTTP request data status.
- * @param request_ctx HTTP request context.
- * @param response_ctx HTTP response context.
- * @param user_data User-defined callback data.
+ * @param[in] client HTTP client context.
+ * @param[in] status HTTP request data status.
+ * @param[in] request_ctx HTTP request context.
+ * @param[out] response_ctx HTTP response context.
+ * @param[in] user_data User-defined callback data.
  *
- * @return 0 on success, negative error code on failure.
+ * @return 0 on success, negative errno on failure.
  */
-static int status_handler(struct http_client_ctx *client, enum http_data_status status, const struct http_request_ctx *request_ctx, struct http_response_ctx *response_ctx, void *user_data)
+static int status_handler(
+    struct http_client_ctx *client,
+    enum http_data_status status,
+    const struct http_request_ctx *request_ctx,
+    struct http_response_ctx *response_ctx,
+    void *user_data)
 {
     struct net_if *iface;
     struct in_addr *ipv4;
     struct gnss_data gnss;
-
     char ip_str[NET_IPV4_ADDR_LEN] = "0.0.0.0";
-    char temperature_str[24] = "null";
-
-    const char *network_status;
-    const char *tcp_client_status;
-    const char *temperature_status = "Unavailable";
-    const char *gnss_status = "Unavailable";
-
-    uint32_t uptime;
-    int32_t temperature_mc;
     int len;
 
     ARG_UNUSED(client);
@@ -179,83 +177,71 @@ static int status_handler(struct http_client_ctx *client, enum http_data_status 
         return 0;
     }
 
-    /* Retrieve current network state */
-    network_status = get_network_state_string();
+    /* Initialize device status data */
+    struct data_status data = {
+        .network = network_get_state_string(),
+        .uptime = (uint32_t)(k_uptime_get() / 1000),
+        .temperature_mc = 0,
+        .temperature_valid = false,
+        .ip_address = ip_str,
 
-    /* Retrieve TCP client state */
-    tcp_client_status = get_tcp_client_state_string();
+        .services = {
+            .http_server = "Running",
+            .temperature_sensor = "Unavailable",
+            .gnss = "Unavailable",
+            .tcp_client = tcp_client_get_state_string(),
+            .tcp_server = "Unknown",
+            .udp = "Unknown",
+            .mqtt_client = "Unknown",
+            .http_client = "Unknown",
+            .ftp_client = "Unknown"
+        }
+    };
+
+    data.services.network_manager = data.network;
 
     /* Retrieve IPv4 address */
     iface = net_if_get_default();
 
     if (iface != NULL) {
-        ipv4 = net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED);
+        ipv4 = net_if_ipv4_get_global_addr(
+            iface,
+            NET_ADDR_PREFERRED);
 
         if (ipv4 != NULL) {
-            net_addr_ntop(AF_INET, ipv4, ip_str, sizeof(ip_str));
+            net_addr_ntop(AF_INET,
+                          ipv4,
+                          ip_str,
+                          sizeof(ip_str));
         }
     }
 
-    /* Retrieve system uptime in seconds */
-    uptime = (uint32_t)(k_uptime_get() / 1000);
-
-    /* Retrieve the latest temperature measurement */
-    if (temperature_sensor_get_mc(&temperature_mc) == 0) {
-        uint32_t magnitude = (uint32_t)((temperature_mc < 0) ? -(int64_t)temperature_mc : temperature_mc);
-
-        snprintf(temperature_str,
-                 sizeof(temperature_str),
-                 "%s%u.%03u",
-                 (temperature_mc < 0) ? "-" : "",
-                 (unsigned int)(magnitude / 1000),
-                 (unsigned int)(magnitude % 1000));
-
-        temperature_status = "Data available";
+    /* Retrieve temperature measurement */
+    if (temperature_sensor_get_mc(&data.temperature_mc) == 0) {
+        data.temperature_valid = true;
+        data.services.temperature_sensor = "Data available";
     }
 
     /* Retrieve GNSS status */
     if (gnss_get_data(&gnss) == 0) {
         if (gnss.simulated) {
-            gnss_status = "Simulation";
+            data.services.gnss = "Simulation";
         } else if (gnss.fix) {
-            gnss_status = "Fix acquired";
+            data.services.gnss = "Fix acquired";
         } else {
-            gnss_status = "No fix";
+            data.services.gnss = "No fix";
         }
     }
 
     /* Generate JSON response */
-    len = snprintf((char *)status_response,
-                   sizeof(status_response),
-                   "{"
-                   "\"network\":\"%s\","
-                   "\"uptime\":%u,"
-                   "\"temperature\":%s,"
-                   "\"ip_address\":\"%s\","
-                   "\"services\":{"
-                   "\"HTTP Server\":\"Running\","
-                   "\"Network Manager\":\"%s\","
-                   "\"Temperature Sensor\":\"%s\","
-                   "\"GNSS\":\"%s\","
-                   "\"TCP Client\":\"%s\","
-                   "\"TCP Server\":\"Not implemented\","
-                   "\"MQTT Client\":\"Not implemented\","
-                   "\"HTTP Client\":\"Not implemented\","
-                   "\"FTP Client\":\"Not implemented\""
-                   "}"
-                   "}",
-                   network_status,
-                   (unsigned int)uptime,
-                   temperature_str,
-                   ip_str,
-                   network_status,
-                   temperature_status,
-                   gnss_status,
-                   tcp_client_status);
+    len = json_encode(&schema_status,
+                      &data,
+                      (char *)status_response,
+                      sizeof(status_response));
 
-    if (len < 0 || (size_t)len >= sizeof(status_response)) {
-        LOG_ERR("Status JSON generation failed");
-        return -ENOMEM;
+    if (len < 0) {
+        LOG_ERR("Status JSON generation failed: %d", len);
+        return len;
     }
 
     /* Configure HTTP response */
@@ -269,17 +255,22 @@ static int status_handler(struct http_client_ctx *client, enum http_data_status 
 }
 
 /**
- * @brief Handle HTTP system information requests.
+ * @brief Handle HTTP GET requests for system information.
  *
- * @param client HTTP client context.
- * @param status HTTP request data status.
- * @param request_ctx HTTP request context.
- * @param response_ctx HTTP response context.
- * @param user_data User-defined resource data.
+ * @param[in] client HTTP client context.
+ * @param[in] status HTTP request data status.
+ * @param[in] request_ctx HTTP request context.
+ * @param[out] response_ctx HTTP response context.
+ * @param[in] user_data User-defined callback data.
  *
- * @return 0 on success, negative error code on failure.
+ * @return 0 on success, negative errno on failure.
  */
-static int system_info_handler(struct http_client_ctx *client, enum http_data_status status, const struct http_request_ctx *request_ctx, struct http_response_ctx *response_ctx, void *user_data)
+static int system_info_handler(
+    struct http_client_ctx *client,
+    enum http_data_status status,
+    const struct http_request_ctx *request_ctx,
+    struct http_response_ctx *response_ctx,
+    void *user_data)
 {
     const struct system_info *info;
     int len;
@@ -294,32 +285,14 @@ static int system_info_handler(struct http_client_ctx *client, enum http_data_st
 
     info = system_info_get();
 
-    len = snprintf((char *)system_info_response,
-                   sizeof(system_info_response),
-                   "{"
-                   "\"device_name\":\"%s\","
-                   "\"board\":\"%s\","
-                   "\"mcu\":\"%s\","
-                   "\"architecture\":\"%s\","
-                   "\"os\":\"%s\","
-                   "\"os_version\":\"%s\","
-                   "\"app_version\":\"%s\","
-                   "\"flash_kb\":%u,"
-                   "\"ram_kb\":%u"
-                   "}",
-                   info->device_name,
-                   info->board,
-                   info->mcu,
-                   info->architecture,
-                   info->os,
-                   info->os_version,
-                   info->app_version,
-                   (unsigned int)info->flash_kb,
-                   (unsigned int)info->ram_kb);
+    len = json_encode(&schema_system_info,
+                      info,
+                      (char *)system_info_response,
+                      sizeof(system_info_response));
 
-    if (len < 0 || (size_t)len >= sizeof(system_info_response)) {
-        LOG_ERR("System information JSON generation failed");
-        return -ENOMEM;
+    if (len < 0) {
+        LOG_ERR("System information JSON generation failed: %d", len);
+        return len;
     }
 
     response_ctx->body = system_info_response;
@@ -332,22 +305,24 @@ static int system_info_handler(struct http_client_ctx *client, enum http_data_st
 }
 
 /**
- * @brief Handle HTTP GNSS positioning requests.
+ * @brief Handle HTTP GET requests for GNSS positioning data.
  *
- * @param client HTTP client context.
- * @param status HTTP request data status.
- * @param request_ctx HTTP request context.
- * @param response_ctx HTTP response context.
- * @param user_data User-defined resource data.
+ * @param[in] client HTTP client context.
+ * @param[in] status HTTP request data status.
+ * @param[in] request_ctx HTTP request context.
+ * @param[out] response_ctx HTTP response context.
+ * @param[in] user_data User-defined callback data.
  *
- * @return 0 on success, negative error code on failure.
+ * @return 0 on success, negative errno on failure.
  */
-static int gnss_handler(struct http_client_ctx *client, enum http_data_status status, const struct http_request_ctx *request_ctx, struct http_response_ctx *response_ctx, void *user_data)
+static int gnss_handler(
+    struct http_client_ctx *client,
+    enum http_data_status status,
+    const struct http_request_ctx *request_ctx,
+    struct http_response_ctx *response_ctx,
+    void *user_data)
 {
-    struct gnss_data data;
-    uint32_t latitude;
-    uint32_t longitude;
-    uint32_t altitude;
+    struct gnss_data gnss;
     int ret;
     int len;
 
@@ -359,51 +334,34 @@ static int gnss_handler(struct http_client_ctx *client, enum http_data_status st
         return 0;
     }
 
-    /* Get current GNSS data */
-    ret = gnss_get_data(&data);
+    ret = gnss_get_data(&gnss);
+
     if (ret < 0) {
         LOG_ERR("Failed to get GNSS data: %d", ret);
         return ret;
     }
 
-    /* Convert signed values to absolute magnitudes */
-    latitude = (uint32_t)((data.latitude_e6 < 0) ? -(int64_t)data.latitude_e6 : data.latitude_e6);
-    longitude = (uint32_t)((data.longitude_e6 < 0) ? -(int64_t)data.longitude_e6 : data.longitude_e6);
-    altitude = (uint32_t)((data.altitude_mm < 0) ? -(int64_t)data.altitude_mm : data.altitude_mm);
+    struct data_gnss data = {
+        .type = "gnss",
+        .latitude_e6 = gnss.latitude_e6,
+        .longitude_e6 = gnss.longitude_e6,
+        .altitude_mm = gnss.altitude_mm,
+        .speed_mm_s = gnss.speed_mm_s,
+        .satellites = gnss.satellites,
+        .fix = gnss.fix,
+        .simulated = gnss.simulated
+    };
 
-    /* Generate JSON response */
-    len = snprintf((char *)gnss_response,
-                   sizeof(gnss_response),
-                   "{"
-                   "\"latitude\":%s%u.%06u,"
-                   "\"longitude\":%s%u.%06u,"
-                   "\"altitude\":%s%u.%03u,"
-                   "\"speed\":%u.%03u,"
-                   "\"satellites\":%u,"
-                   "\"fix\":%s,"
-                   "\"simulated\":%s"
-                   "}",
-                   data.latitude_e6 < 0 ? "-" : "",
-                   (unsigned int)(latitude / 1000000),
-                   (unsigned int)(latitude % 1000000),
-                   data.longitude_e6 < 0 ? "-" : "",
-                   (unsigned int)(longitude / 1000000),
-                   (unsigned int)(longitude % 1000000),
-                   data.altitude_mm < 0 ? "-" : "",
-                   (unsigned int)(altitude / 1000),
-                   (unsigned int)(altitude % 1000),
-                   (unsigned int)(data.speed_mm_s / 1000),
-                   (unsigned int)(data.speed_mm_s % 1000),
-                   (unsigned int)data.satellites,
-                   data.fix ? "true" : "false",
-                   data.simulated ? "true" : "false");
+    len = json_encode(&schema_gnss,
+                      &data,
+                      (char *)gnss_response,
+                      sizeof(gnss_response));
 
-    if (len < 0 || (size_t)len >= sizeof(gnss_response)) {
-        LOG_ERR("GNSS JSON generation failed");
-        return -ENOMEM;
+    if (len < 0) {
+        LOG_ERR("GNSS JSON generation failed: %d", len);
+        return len;
     }
 
-    /* Configure HTTP response */
     response_ctx->body = gnss_response;
     response_ctx->body_len = (size_t)len;
     response_ctx->final_chunk = true;
@@ -413,15 +371,47 @@ static int gnss_handler(struct http_client_ctx *client, enum http_data_status st
     return 0;
 }
 
+#if defined(CONFIG_APP_CONFIG_RUNTIME)
+
 /**
- * @brief Handle HTTP GET requests for TCP client configuration.
+ * @brief HTTP configuration resource context.
  *
- * @param status HTTP request data status.
-  * @param response_ctx HTTP response context.
- *
- * @return 0 on success, negative error code on failure.
+ * @note Each resource has its own buffer and request progress. The HTTP
+ *       server serializes access to each dynamic resource. GET and PUT
+ *       therefore reuse the same buffer within that resource.
  */
-static int tcp_client_config_get_handler(enum http_data_status status, struct http_response_ctx *response_ctx)
+struct http_config_resource {
+    const char *name;       /**< Config Manager service name. */
+    char *buffer;           /**< Request and response buffer. */
+    size_t capacity;        /**< Buffer capacity in bytes. */
+    size_t request_len;     /**< Accumulated request body length. */
+    bool overflow;          /**< Request exceeds buffer capacity. */
+};
+
+/**
+ * @brief Reset configuration request progress.
+ *
+ * @param[in,out] resource Configuration resource context.
+ */
+static void http_config_reset(struct http_config_resource *resource)
+{
+    resource->request_len = 0;
+    resource->overflow = false;
+}
+
+/**
+ * @brief Handle HTTP GET requests for a service configuration.
+ *
+ * @param[in,out] resource Configuration resource context.
+ * @param[in] status HTTP request data status.
+ * @param[out] response_ctx HTTP response context.
+ *
+ * @return 0 on success, negative errno on failure.
+ */
+static int http_config_get_handler(
+    struct http_config_resource *resource,
+    enum http_data_status status,
+    struct http_response_ctx *response_ctx)
 {
     int ret;
 
@@ -429,108 +419,147 @@ static int tcp_client_config_get_handler(enum http_data_status status, struct ht
         return 0;
     }
 
-    ret = config_get_json("tcp_client", (char *)tcp_client_config_response, sizeof(tcp_client_config_response));
+    ret = config_get_json(resource->name,
+                          resource->buffer,
+                          resource->capacity);
 
-    if (ret != 0) {
-        LOG_ERR("TCP client configuration JSON generation failed: %d", ret);
-        response_ctx->status = HTTP_500_INTERNAL_SERVER_ERROR;
-        response_ctx->final_chunk = true;
-        return 0;
+    if (ret < 0) {
+        LOG_ERR("Configuration read failed (%s): %d", resource->name, ret);
+        response_ctx->status = ret == -ENOENT ? HTTP_404_NOT_FOUND :
+                               HTTP_500_INTERNAL_SERVER_ERROR;
+    } else {
+        response_ctx->body = (const uint8_t *)resource->buffer;
+        response_ctx->body_len = strlen(resource->buffer);
     }
 
-    response_ctx->body = tcp_client_config_response;
-    response_ctx->body_len = strlen((char *)tcp_client_config_response);
     response_ctx->final_chunk = true;
-
     return 0;
 }
 
 /**
- * @brief Receive and accumulate TCP client configuration data.
+ * @brief Receive and apply HTTP PUT configuration data.
  *
- * @param status HTTP request data status.
- * @param request_ctx HTTP request context.
- * @param response_ctx HTTP response context.
+ * @param[in,out] resource Configuration resource context.
+ * @param[in] status HTTP request data status.
+ * @param[in] request_ctx HTTP request context.
+ * @param[out] response_ctx HTTP response context.
  *
- * @return 0 on success, negative error code on failure.
+ * @return 0 on success, negative errno on failure.
  */
-static int tcp_client_config_put_handler(enum http_data_status status, const struct http_request_ctx *request_ctx, struct http_response_ctx *response_ctx)
+static int http_config_put_handler(
+    struct http_config_resource *resource,
+    enum http_data_status status,
+    const struct http_request_ctx *request_ctx,
+    struct http_response_ctx *response_ctx)
 {
     int ret;
+
+    /* Discard an oversized body until its final fragment arrives. */
+    if (!resource->overflow) {
+        if (request_ctx->data_len >
+            resource->capacity - resource->request_len - 1) {
+            resource->overflow = true;
+        } else if (request_ctx->data_len > 0) {
+            memcpy(resource->buffer + resource->request_len,
+                   request_ctx->data,
+                   request_ctx->data_len);
+            resource->request_len += request_ctx->data_len;
+        }
+    }
+
+    if (status != HTTP_SERVER_DATA_FINAL) {
+        return 0;
+    }
+
+    response_ctx->final_chunk = true;
+
+    if (resource->overflow) {
+        LOG_WRN("Configuration request too large (%s)", resource->name);
+        response_ctx->status = HTTP_413_PAYLOAD_TOO_LARGE;
+        http_config_reset(resource);
+        return 0;
+    }
+
+    resource->buffer[resource->request_len] = '\0';
+
+    ret = config_set_json(resource->name,
+                          resource->buffer,
+                          resource->request_len);
+
+    http_config_reset(resource);
+
+    if (ret < 0) {
+        LOG_WRN("Configuration update failed (%s): %d", resource->name, ret);
+
+        switch (ret) {
+        case -EINVAL:
+        case -ERANGE:
+        case -ENOSPC:
+        case -E2BIG:
+            response_ctx->status = HTTP_400_BAD_REQUEST;
+            break;
+        case -ENOENT:
+            response_ctx->status = HTTP_404_NOT_FOUND;
+            break;
+        default:
+            response_ctx->status = HTTP_500_INTERNAL_SERVER_ERROR;
+            break;
+        }
+
+        return 0;
+    }
+
+    LOG_INF("Runtime configuration accepted (%s)", resource->name);
+    response_ctx->status = HTTP_204_NO_CONTENT;
+    return 0;
+}
+
+/**
+ * @brief Dispatch HTTP configuration requests for any registered service.
+ *
+ * @param[in] client HTTP client context.
+ * @param[in] status HTTP request data status.
+ * @param[in] request_ctx HTTP request context.
+ * @param[out] response_ctx HTTP response context.
+ * @param[in,out] user_data Configuration resource context.
+ *
+ * @return 0 on success, negative errno on failure.
+ */
+static int http_config_handler(
+    struct http_client_ctx *client,
+    enum http_data_status status,
+    const struct http_request_ctx *request_ctx,
+    struct http_response_ctx *response_ctx,
+    void *user_data)
+{
+    struct http_config_resource *resource = user_data;
+
+    if (resource == NULL) {
+        return -EINVAL;
+    }
 
     if (status == HTTP_SERVER_DATA_ABORTED) {
-        tcp_client_config_request_len = 0;
-        LOG_WRN("TCP client configuration request aborted");
+        http_config_reset(resource);
         return 0;
     }
-
-    if (request_ctx->data_len > sizeof(tcp_client_config_request) - tcp_client_config_request_len - 1) {
-        tcp_client_config_request_len = 0;
-        LOG_ERR("TCP client configuration request too large");
-        return -ENOMEM;
-    }
-
-    if (request_ctx->data_len > 0) {
-        memcpy(&tcp_client_config_request[tcp_client_config_request_len], request_ctx->data, request_ctx->data_len);
-        tcp_client_config_request_len += request_ctx->data_len;
-    }
-
-    if (status != HTTP_SERVER_DATA_FINAL) {
-        return 0;
-    }
-
-    tcp_client_config_request[tcp_client_config_request_len] = '\0';
-
-    ret = config_set_json("tcp_client", tcp_client_config_request, tcp_client_config_request_len);
-
-    tcp_client_config_request_len = 0;
-
-    if (ret != 0) {
-        LOG_ERR("TCP client configuration update failed: %d", ret);
-        response_ctx->status = (ret == -EINVAL || ret == -ERANGE) ? HTTP_400_BAD_REQUEST : HTTP_500_INTERNAL_SERVER_ERROR;
-        response_ctx->final_chunk = true;
-        return 0;
-    }
-
-    LOG_INF("TCP client runtime configuration updated successfully");
-
-    response_ctx->status = HTTP_204_NO_CONTENT;
-    response_ctx->final_chunk = true;
-
-    return 0;
-}
-
-/**
- * @brief Dispatch HTTP requests for TCP client configuration.
- *
- * @param client HTTP client context.
- * @param status HTTP request data status.
- * @param request_ctx HTTP request context.
- * @param response_ctx HTTP response context.
- * @param user_data User-defined callback data.
- *
- * @return 0 on success, negative error code on failure.
- */
-static int tcp_client_config_handler(struct http_client_ctx *client, enum http_data_status status, const struct http_request_ctx *request_ctx, struct http_response_ctx *response_ctx, void *user_data)
-{
-    ARG_UNUSED(user_data);
-
-    LOG_INF("TCP config handler: method=%d, status=%d", (int)client->method, (int)status);
 
     switch (client->method) {
-
     case HTTP_GET:
-        return tcp_client_config_get_handler(status, response_ctx);
+        return http_config_get_handler(resource, status, response_ctx);
 
     case HTTP_PUT:
-        return tcp_client_config_put_handler(status, request_ctx, response_ctx);
+        return http_config_put_handler(resource, status, request_ctx,
+                                       response_ctx);
 
     default:
         return -ENOTSUP;
     }
 }
 
+#endif /* CONFIG_APP_CONFIG_RUNTIME */
+
 /* Dynamic resource descriptors */
+
 static struct http_resource_detail_dynamic status_detail = {
     .common = {
         .type = HTTP_RESOURCE_TYPE_DYNAMIC,
@@ -540,6 +569,7 @@ static struct http_resource_detail_dynamic status_detail = {
     .cb = status_handler,
     .user_data = NULL,
 };
+
 static struct http_resource_detail_dynamic system_info_detail = {
     .common = {
         .type = HTTP_RESOURCE_TYPE_DYNAMIC,
@@ -549,6 +579,7 @@ static struct http_resource_detail_dynamic system_info_detail = {
     .cb = system_info_handler,
     .user_data = NULL,
 };
+
 static struct http_resource_detail_dynamic gnss_detail = {
     .common = {
         .type = HTTP_RESOURCE_TYPE_DYNAMIC,
@@ -558,17 +589,9 @@ static struct http_resource_detail_dynamic gnss_detail = {
     .cb = gnss_handler,
     .user_data = NULL,
 };
-static struct http_resource_detail_dynamic tcp_client_config_detail = {
-    .common = {
-        .type = HTTP_RESOURCE_TYPE_DYNAMIC,
-        .bitmask_of_supported_http_methods = BIT(HTTP_GET) | BIT(HTTP_PUT),
-        .content_type = "application/json",
-    },
-    .cb = tcp_client_config_handler,
-    .user_data = NULL,
-};
 
 /* HTTP service definition */
+
 HTTP_SERVICE_DEFINE(iot_http_service,
                     NULL,
                     &http_port,
@@ -578,23 +601,92 @@ HTTP_SERVICE_DEFINE(iot_http_service,
                     NULL,
                     NULL);
 
-//=================================== ALL RESOURCES DEFINATION ===========================================//                    
 /* Static HTTP resource registration */
-HTTP_RESOURCE_DEFINE(html_resource, iot_http_service, "/", &html_detail);
-HTTP_RESOURCE_DEFINE(css_resource, iot_http_service, "/style.css", &css_detail);
-HTTP_RESOURCE_DEFINE(js_resource, iot_http_service, "/app.js", &js_detail);
+
+HTTP_RESOURCE_DEFINE(html_resource,
+                     iot_http_service,
+                     "/",
+                     &html_detail);
+
+HTTP_RESOURCE_DEFINE(css_resource,
+                     iot_http_service,
+                     "/style.css",
+                     &css_detail);
+
+HTTP_RESOURCE_DEFINE(js_resource,
+                     iot_http_service,
+                     "/app.js",
+                     &js_detail);
 
 /* Dynamic HTTP resource registration */
-HTTP_RESOURCE_DEFINE(status_resource, iot_http_service, "/api/v1/status", &status_detail);
-HTTP_RESOURCE_DEFINE(system_info_resource, iot_http_service, "/api/v1/system/info", &system_info_detail);
-HTTP_RESOURCE_DEFINE(gnss_resource, iot_http_service, "/api/v1/gnss", &gnss_detail);
-HTTP_RESOURCE_DEFINE(tcp_client_config_resource, iot_http_service, "/api/v1/config/tcp-client", &tcp_client_config_detail);
-//=======================================================================================================//                    
+
+HTTP_RESOURCE_DEFINE(status_resource,
+                     iot_http_service,
+                     "/api/v1/status",
+                     &status_detail);
+
+HTTP_RESOURCE_DEFINE(system_info_resource,
+                     iot_http_service,
+                     "/api/v1/system/info",
+                     &system_info_detail);
+
+HTTP_RESOURCE_DEFINE(gnss_resource,
+                     iot_http_service,
+                     "/api/v1/gnss",
+                     &gnss_detail);
+
+#if defined(CONFIG_APP_CONFIG_RUNTIME)
+
+/**
+ * @brief Define a configuration endpoint using the shared HTTP handler.
+ *
+ * @param resource_id Resource identifier.
+ * @param path REST endpoint path.
+ * @param service_name Config Manager service name.
+ * @param buffer_size Request/response buffer capacity in bytes.
+ */
+#define HTTP_CONFIG_RESOURCE_DEFINE(resource_id, path, service_name, buffer_size) \
+    static char resource_id##_buffer[buffer_size];                              \
+    static struct http_config_resource resource_id##_context = {                \
+        .name = service_name,                                                   \
+        .buffer = resource_id##_buffer,                                         \
+        .capacity = sizeof(resource_id##_buffer),                               \
+    };                                                                          \
+    static struct http_resource_detail_dynamic resource_id##_detail = {         \
+        .common = {                                                             \
+            .type = HTTP_RESOURCE_TYPE_DYNAMIC,                                 \
+            .bitmask_of_supported_http_methods = BIT(HTTP_GET) |                \
+                                                 BIT(HTTP_PUT),                 \
+            .content_type = "application/json",                                 \
+        },                                                                      \
+        .cb = http_config_handler,                                              \
+        .user_data = &resource_id##_context,                                    \
+    };                                                                          \
+    HTTP_RESOURCE_DEFINE(resource_id##_resource, iot_http_service, path,        \
+                         &resource_id##_detail)
+
+/* Configuration endpoints: independent buffers, shared implementation. */
+HTTP_CONFIG_RESOURCE_DEFINE(telemetry_config, "/api/v1/config/telemetry",
+                            "telemetry", 512);
+HTTP_CONFIG_RESOURCE_DEFINE(tcp_client_config, "/api/v1/config/tcp-client",
+                            "tcp_client", 2048);
+HTTP_CONFIG_RESOURCE_DEFINE(tcp_server_config, "/api/v1/config/tcp-server",
+                            "tcp_server", 512);
+HTTP_CONFIG_RESOURCE_DEFINE(udp_config, "/api/v1/config/udp",
+                            "udp", 2048);
+HTTP_CONFIG_RESOURCE_DEFINE(mqtt_client_config, "/api/v1/config/mqtt-client",
+                            "mqtt_client", 4096);
+HTTP_CONFIG_RESOURCE_DEFINE(http_client_config, "/api/v1/config/http-client",
+                            "http_client", 2048);
+HTTP_CONFIG_RESOURCE_DEFINE(ftp_client_config, "/api/v1/config/ftp-client",
+                            "ftp_client", 3072);
+
+#endif /* CONFIG_APP_CONFIG_RUNTIME */
 
 /**
  * @brief Initialize and start the application HTTP server.
  *
- * @return 0 on success, negative error code on failure.
+ * @return 0 on success, negative errno on failure.
  */
 int app_http_server_init(void)
 {

@@ -20,6 +20,12 @@
         "port": 6000,
         "max_clients": 3
     },
+    "udp": {
+        "enabled": false,
+        "host": "192.168.1.100",
+        "port": 5001,
+        "local_port": 0
+    },
     "mqtt_client": {
         "enabled": true,
         "host": "test.mosquitto.org",
@@ -29,5 +35,18 @@
         "subscribe_topic": "iot-edge/h563zi-test-8f31/command",
         "keepalive_sec": 60,
         "reconnect_interval_ms": 10000
+    },
+    "http_client": {
+        "enabled": false,
+        "url": "http://192.168.1.100:8080/api/telemetry",
+        "timeout_ms": 5000
+    },
+    "ftp_client": {
+        "enabled": false,
+        "host": "192.168.1.100",
+        "port": 21,
+        "username": "anonymous",
+        "passive_mode": true,
+        "connect_timeout_ms": 5000
     }
 }

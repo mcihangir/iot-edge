@@ -20,6 +20,8 @@ The MQTT service consumes already encoded messages; it has no dependency on the 
 include/telemetry_manager.h
 include/app_zbus.h
 include/config_types.h
+include/json_schema.h
+src/json_schema.c
 src/telemetry/telemetry_manager.c
 src/ipc/app_zbus.c
 src/config_manager/config_manager.c
@@ -28,7 +30,7 @@ prj.conf
 CMakeLists.txt
 ```
 
-The source paths and symbols here follow the later implementation discussed and tested in the project session. The earlier telemetry archive contains a different directory layout and some earlier symbol names; see Section 10.
+Source paths and scheduler behavior were checked against the last full project archive.
 
 ## 3. Runtime configuration
 
@@ -138,7 +140,7 @@ struct outbound_data_msg {
 ZBUS_CHAN_DECLARE(outbound_data_chan);
 ```
 
-`len` excludes the terminating NUL. The encoder must reject negative return values and truncation from `snprintf()`. A 256-byte C string buffer can hold at most 255 bytes of JSON plus NUL. Transport consumers send exactly `len` bytes rather than the entire buffer.
+`len` excludes the terminating NUL. `telemetry_build_json()` uses `json_encode()` with the appropriate central schema; the report path rejects encoding failures. A 256-byte C string buffer can hold at most 255 bytes of JSON plus NUL. Transport consumers send exactly `len` bytes rather than the entire buffer.
 
 ```c
 ZBUS_CHAN_DEFINE(outbound_data_chan,
@@ -148,7 +150,7 @@ ZBUS_CHAN_DEFINE(outbound_data_chan,
                  ZBUS_MSG_INIT(0));
 ```
 
-The Telemetry Manager publishes the encoded message through `zbus_chan_pub()`. The later design uses `K_NO_WAIT`; a failed publication is logged rather than retried in the scheduler. A normal Zbus channel holds the latest value. A Message Subscriber receives an independent queued copy of each successful publication, allowing it to consume consecutive reports. Queues and the shared Zbus buffer pool are finite.
+The Telemetry Manager publishes the encoded message through `zbus_chan_pub()`. The inspected implementation uses `K_NO_WAIT`; a failed publication is logged rather than retried in the scheduler. A normal Zbus channel holds the latest value. A Message Subscriber receives an independent queued copy of each successful publication, allowing it to consume consecutive reports. Queues and the shared Zbus buffer pool are finite.
 
 `LOG_INF("Telemetry published: %s", msg.payload)` is a separate UART log. It does not transmit data to the MQTT broker and does not establish network delivery.
 
@@ -180,7 +182,7 @@ Confirm that only the selected report changes cadence, that a disabled group no 
 
 ## 10. Documentation scope
 
-The supplied pre-MQTT archive contains the earlier `06_telemetry.md`, a `struct outbound_data` type and a previous implementation of scheduling and data acquisition. This revision describes the later architecture from the project discussion and target logs, not a line-by-line audit of the latest checkout. The newer local source tree was not supplied in full. Confirm exact private symbol names, source paths and configuration-event semantics against the checkout before treating this as an API reference.
+The latest full archive contains the scheduler, native JSON codec and Zbus message definition. The later configuration and HTTP patches extend the surrounding API, not the telemetry message contract. The 5 December log demonstrates periodic reports; live update and queue exhaustion tests remain open. See [JSON Schema](08_json_schema.md).
 
 ## References
 

@@ -8,7 +8,7 @@ Use Zephyr's native logging subsystem instead of `printk()` for application diag
 
 ## 2. Logging architecture
 
-![Logging architecture](assets/02_logging_architecture.svg)
+![Logging architecture](assets/logging/02_logging_architecture.svg)
 
 Application modules and Zephyr subsystems submit messages to the logging core. With deferred logging, messages are buffered and processed later by the logging processing thread in the standard configuration. The shell logging backend forwards messages through the serial shell to the UART. Shell commands share the same serial transport.
 
@@ -60,7 +60,7 @@ Level 3 is the recommended normal development baseline; level 4 enables addition
 
 ## 4. Log levels
 
-![Log level filtering](assets/02_log_levels.svg)
+![Log level filtering](assets/logging/02_log_levels.svg)
 
 | Level | Meaning | Macro | Messages included |
 |---|---|---|---|
@@ -101,16 +101,20 @@ For a module spanning multiple C files, use `LOG_MODULE_REGISTER()` in exactly o
 |---|---|
 | `src/main.c` | `main` |
 | `src/network/network_manager.c` | `network_manager` |
-| `src/network/tcp_client.c` | `tcp_client` |
+| `src/services/tcp/tcp_client.c` | `tcp_client` |
 | `src/peripherals/gpio_led.c` | `gpio_led` |
 | `src/peripherals/gpio_button.c` | `gpio_button` |
 | `src/peripherals/pwm_led.c` | `pwm_led` |
 | `src/peripherals/uart_service.c` | `uart_service` |
 | `src/sensors/temperature_sensor.c` | `temperature_sensor` |
+| `src/config_manager/config_manager.c` | `config_manager` |
+| `src/services/http/http_server.c` | `http_server` |
+| `src/services/mqtt/mqtt_client.c` | `mqtt_client` |
+| `src/telemetry/telemetry_manager.c` | `telemetry_manager` |
 
 ## 6. Deferred logging
 
-![Deferred logging flow](assets/02_deferred_logging.svg)
+![Deferred logging flow](assets/logging/02_deferred_logging.svg)
 
 In deferred mode, the caller packages a log message for later processing instead of synchronously formatting and transmitting every message. This reduces work in application execution paths, but does not eliminate logging overhead. Buffer memory and UART throughput are finite; excessive logging can cause dropped messages. Immediate mode processes messages in the caller's context and is not the selected baseline.
 
@@ -126,7 +130,7 @@ Keep `CONFIG_LOG_BACKEND_UART=n` and `CONFIG_SHELL_LOG_BACKEND=y` when using thi
 - WARNING: recoverable failures or abnormal conditions.
 - INFO: initialization, network state transitions, connection results and useful telemetry.
 - DEBUG: device details, internal state and diagnostic information.
-- Avoid logging every successful iteration of periodic threads. Remove the repetitive `LOG_DBG("LED toggled")` message from `gpio_led.c`, retaining error reporting.
+- Avoid logging every successful iteration of periodic threads. Avoid repetitive LED toggle diagnostics; retain error reporting.
 - Keep interrupt handlers short; defer nonessential diagnostics to thread context.
 - Do not expose credentials, tokens or other secrets in logs.
 - Keep logging separate from functional control flow.
@@ -149,7 +153,7 @@ LOG_DBG("Test DEBUG message");
 6. Remove the temporary test statements, restore the chosen application level (recommended: 3), rebuild and flash.
 7. Verify DHCP, TCP connectivity, sensor reporting and shell commands as appropriate for the selected log level.
 
-### Observed results
+### Observed results (earlier logging session)
 
 - Duplicate log output disappeared in the latest serial capture.
 - Application DEBUG and INFO messages appeared at level 4 without the earlier kernel DEBUG flood.
@@ -158,7 +162,9 @@ LOG_DBG("Test DEBUG message");
 - GPIO, PWM and UART service initialization messages appeared.
 - ERROR-only filtering and removal of the periodic LED log remain to be confirmed; physical PWM/button operation is not established by initialization logs alone.
 
-## 10. Future improvements
+## 10. Latest integration notes and future improvements
+
+The 5 December boot log includes `Configuration initialized`, DHCP READY, MQTT connect/SUBACK and periodic telemetry publication alongside HTTP requests. These logs distinguish local telemetry publication from actual broker delivery. The archived `prj.conf` uses a 4096-byte log buffer and application level 4; measure drops and UART bandwidth under load.
 
 Consider runtime module/backend filtering, shell-based configuration, rate-limited diagnostics and remote log management. Runtime verbosity increases require the corresponding messages to be compiled in and runtime filtering to be enabled. Remote logging must account for bandwidth, security and network availability.
 

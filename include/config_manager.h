@@ -4,90 +4,113 @@
  * @file config_manager.h
  * @brief Application configuration management interface.
  * @author Mehmet Cihangir
- * @date 2026-12-04
+ * @date 2026-12-05
  */
 
 #ifndef CONFIG_MANAGER_H
 #define CONFIG_MANAGER_H
 
+#include <stdbool.h>
 #include <stddef.h>
+
 #include <zephyr/kernel.h>
+
 #include "config_types.h"
 
 /**
- * @brief Initialize configuration from default JSON.
+ * @brief Initialize configuration from embedded default JSON.
  *
  * @return 0 on success, negative errno on failure.
  */
 int config_init(void);
 
 /**
- * @brief Read service configuration as a C structure.
+ * @brief Get a copy of the specified service configuration.
  *
- * @param id Configuration service identifier.
- * @param[out] data Destination configuration structure.
- * @param size Destination structure size.
+ * @param[in]  id   Configuration service identifier.
+ * @param[out] data Output configuration structure.
+ * @param[in]  size Size of the output structure in bytes.
  *
  * @return 0 on success, negative errno on failure.
  */
-int config_get(enum config_id id, void *data, size_t size);
+int config_get(enum config_id id,
+               void *data,
+               size_t size);
 
 #if defined(CONFIG_APP_CONFIG_RUNTIME)
 
 /**
- * @brief Read service configuration in JSON format.
+ * @brief Encode service configuration into JSON format.
  *
- * @param service Configuration service name.
- * @param[out] buffer Destination JSON buffer.
- * @param size Destination buffer size.
- *
- * @return 0 on success, negative errno on failure.
- */
-int config_get_json(const char *service, char *buffer, size_t size);
-
-/**
- * @brief Update service configuration from JSON.
- *
- * @param service Configuration service name.
- * @param[in,out] json Writable JSON input buffer.
- * @param length JSON input length.
+ * @param[in]  service Configuration service name.
+ * @param[out] buffer  Output JSON buffer.
+ * @param[in]  size    Output buffer capacity in bytes,
+ *                     including the null terminator.
  *
  * @return 0 on success, negative errno on failure.
  */
-int config_set_json(const char *service, char *json, size_t length);
+int config_get_json(const char *service,
+                    char *buffer,
+                    size_t size);
 
 /**
- * @brief Read an individual configuration field.
+ * @brief Update service configuration from JSON data.
  *
- * @param service Configuration service name.
- * @param field Configuration field name.
- * @param[out] value Destination value buffer.
- * @param size Destination buffer size.
+ * @param[in]     service Configuration service name.
+ * @param[in,out] json    Mutable JSON input buffer.
+ * @param[in]     length  JSON input length in bytes.
+ *
+ * @note Fields not present in the JSON input retain their current values.
+ * @note A configuration change event is published only if values change.
  *
  * @return 0 on success, negative errno on failure.
  */
-int config_get_field(const char *service, const char *field, char *value, size_t size);
+int config_set_json(const char *service,
+                    char *json,
+                    size_t length);
 
 /**
- * @brief Update an individual configuration field.
+ * @brief Get a configuration field as a string.
  *
- * @param service Configuration service name.
- * @param field Configuration field name.
- * @param value New field value as a string.
+ * @param[in]  service Configuration service name.
+ * @param[in]  field   Configuration field name.
+ * @param[out] value   Output value buffer.
+ * @param[in]  size    Output buffer capacity in bytes,
+ *                     including the null terminator.
  *
  * @return 0 on success, negative errno on failure.
  */
-int config_set_field(const char *service, const char *field, const char *value);
+int config_get_field(const char *service,
+                     const char *field,
+                     char *value,
+                     size_t size);
 
 /**
- * @brief Wait for a service configuration change.
+ * @brief Update a configuration field from a string value.
  *
- * @param id Configuration service identifier.
- * @param timeout Maximum waiting time.
+ * @param[in] service Configuration service name.
+ * @param[in] field   Configuration field name.
+ * @param[in] value   New field value as a string.
  *
- * @return true if configuration changed, otherwise false.
+ * @note A configuration change event is published only if the value changes.
+ *
+ * @return 0 on success, negative errno on failure.
  */
-bool config_wait_changed(enum config_id id, k_timeout_t timeout);
+int config_set_field(const char *service,
+                     const char *field,
+                     const char *value);
+
+/**
+ * @brief Wait for a service configuration change event.
+ *
+ * @param[in] id      Configuration service identifier.
+ * @param[in] timeout Maximum waiting time.
+ *
+ * @return true if a configuration change event was received,
+ *         otherwise false.
+ */
+bool config_wait_changed(enum config_id id,
+                         k_timeout_t timeout);
 
 #endif /* CONFIG_APP_CONFIG_RUNTIME */
 

@@ -22,6 +22,8 @@
 #include "network_manager.h"
 #include "tcp_client.h"
 #include "system_info.h"
+#include "json_schema.h"
+
 
 LOG_MODULE_REGISTER(telemetry_manager, CONFIG_APP_LOG_LEVEL);
 
@@ -79,83 +81,70 @@ static int telemetry_build_json(enum telemetry_type type,
         struct gnss_data gnss;
 
         ret = gnss_get_data(&gnss);
-
         if (ret < 0) {
             return ret;
         }
 
-        return snprintf(buffer, size,
-                        "{"
-                        "\"type\":\"gnss\","
-                        "\"latitude_e6\":%ld,"
-                        "\"longitude_e6\":%ld,"
-                        "\"altitude_mm\":%ld,"
-                        "\"speed_mm_s\":%lu,"
-                        "\"satellites\":%u,"
-                        "\"fix\":%s,"
-                        "\"simulated\":%s"
-                        "}",
-                        (long)gnss.latitude_e6,
-                        (long)gnss.longitude_e6,
-                        (long)gnss.altitude_mm,
-                        (unsigned long)gnss.speed_mm_s,
-                        (unsigned int)gnss.satellites,
-                        gnss.fix ? "true" : "false",
-                        gnss.simulated ? "true" : "false");
-        }
+        struct data_gnss data = {
+            .type = telemetry_names[TELEMETRY_GNSS],
+            .latitude_e6 = gnss.latitude_e6,
+            .longitude_e6 = gnss.longitude_e6,
+            .altitude_mm = gnss.altitude_mm,
+            .speed_mm_s = gnss.speed_mm_s,
+            .satellites = gnss.satellites,
+            .fix = gnss.fix,
+            .simulated = gnss.simulated
+        };
+
+        return json_encode(&schema_gnss, &data, buffer, size);
+    }
 
     case TELEMETRY_SENSORS: {
-        int32_t temperature_mc;
+        struct data_sensors data = {
+            .type = telemetry_names[TELEMETRY_SENSORS]
+        };
 
-        ret = temperature_sensor_get_mc(&temperature_mc);
+        ret = temperature_sensor_get_mc(&data.temperature_mc);
         if (ret < 0) {
             return ret;
         }
 
-        return snprintf(buffer, size,
-                        "{\"type\":\"sensors\",\"temperature_mc\":%ld}",
-                        (long)temperature_mc);
+        return json_encode(&schema_sensors, &data, buffer, size);
     }
 
     case TELEMETRY_IO: {
-        uint32_t io;
+        struct data_io data = {
+            .type = telemetry_names[TELEMETRY_IO]
+        };
 
-        ret = app_io_get(&io);
+        ret = app_io_get(&data.state);
         if (ret < 0) {
             return ret;
         }
 
-        return snprintf(buffer, size,
-                        "{\"type\":\"io\",\"state\":%lu}",
-                        (unsigned long)io);
+        return json_encode(&schema_io, &data, buffer, size);
     }
 
-case TELEMETRY_SYSTEM: {
+    case TELEMETRY_SYSTEM: {
         const struct system_info *info = system_info_get();
 
-        int network_state = -1;
-        int tcp_state = -1;
+        struct data_system data = {
+            .type = telemetry_names[TELEMETRY_SYSTEM],
+            .uptime_sec = (uint64_t)(k_uptime_get() / 1000),
+            .app_version = info->app_version,
+            .network_state = -1,
+            .tcp_state = -1
+        };
 
     #if defined(CONFIG_APP_NETWORKING)
-        network_state = network_manager_get_state();
+        data.network_state = network_manager_get_state();
     #endif
 
     #if defined(CONFIG_APP_TCP_CLIENT)
-        tcp_state = tcp_client_get_state();
+        data.tcp_state = tcp_client_get_state();
     #endif
 
-        return snprintf(buffer, size,
-                        "{"
-                        "\"type\":\"system\","
-                        "\"uptime_sec\":%llu,"
-                        "\"app_version\":\"%s\","
-                        "\"network_state\":%d,"
-                        "\"tcp_state\":%d"
-                        "}",
-                        (unsigned long long)(k_uptime_get() / 1000),
-                        info->app_version,
-                        network_state,
-                        tcp_state);
+        return json_encode(&schema_system, &data, buffer, size);
     }
 
     default:

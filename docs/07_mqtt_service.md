@@ -29,7 +29,7 @@ CMakeLists.txt
 
 `CONFIG_APP_MQTT_CLIENT` controls whether the service is compiled. `CONFIG_MQTT_LIB` provides the Zephyr MQTT library; `CONFIG_DNS_RESOLVER` is required for domain-name resolution. The JSON `enabled` switch controls runtime operation independently of the compile-time option.
 
-Relevant settings from the implementation design:
+Relevant settings in the last full archive:
 
 ```ini
 CONFIG_APP_MQTT_CLIENT=y
@@ -41,7 +41,7 @@ CONFIG_ZBUS_MSG_SUBSCRIBER_NET_BUF_STATIC_DATA_SIZE=272
 CONFIG_ZVFS_EVENTFD_MAX=4
 ```
 
-The Zbus pool settings are the selected design values; inspect the generated `.config` for the actual flashed build. The static data area includes space beyond the 258-byte outbound message for internal metadata. The shared pool also needs room for temporary publication buffers and other Message Subscribers. Four eventfd objects provide capacity for the HTTP server and network socket service with spare headroom; see Section 10.
+The Zbus pool settings are present in the archived prj.conf; inspect the generated `.config` for the actual flashed build. The static data area includes space beyond the 258-byte outbound message for internal metadata. The shared pool also needs room for temporary publication buffers and other Message Subscribers. Four eventfd objects provide capacity for the HTTP server and network socket service with spare headroom; see Section 10.
 
 ## 3. Runtime configuration
 
@@ -266,7 +266,7 @@ net_dns_resolve: Cannot register dispatcher for DNS (-5)
 net_dhcpv4: options_dns, failed to set resolve address: -5
 ```
 
-The initial generated configuration had `CONFIG_ZVFS_EVENTFD_MAX=1`. The HTTP server and network socket service require eventfd resources. The socket service could not start, so the DNS dispatcher could not register, even though the DHCP DNS address was visible. Increasing eventfd capacity was the proposed correction, and the subsequent boot showed successful DNS resolution and MQTT connection without the earlier errors. The post-fix generated `.config` was not supplied, so confirm the exact final value locally.
+The initial generated configuration had `CONFIG_ZVFS_EVENTFD_MAX=1`. The HTTP server and network socket service require eventfd resources. The socket service could not start, so the DNS dispatcher could not register, even though the DHCP DNS address was visible. Increasing eventfd capacity was the proposed correction, and the subsequent boot showed successful DNS resolution and MQTT connection without the earlier errors. The latest full archive has `CONFIG_ZVFS_EVENTFD_MAX=4` in `prj.conf`; the generated `.config` of the final build remains to be checked.
 
 Useful diagnostics:
 
@@ -299,7 +299,7 @@ Other production priorities: TLS and broker authentication, authorization of inb
 
 ## 12. Documentation scope
 
-The supplied source archive predates the MQTT implementation. The MQTT function names and code fragments in this document follow the later implementation agreed in the project session and the supplied UART/browser evidence. The full latest MQTT source and post-fix build configuration were not available for a source audit. Diagrams distinguish implemented behavior from planned changes. This is an architectural and test-status document, not a claim that every edge case has been validated.
+The last full archive includes `src/services/mqtt/mqtt_client.c`; the outer lifecycle and inner active-session loop, subscriber behavior and buffer limits were checked against that source. The later boot log confirms MQTT connection and periodic telemetry publication. The HTTP status patch does not expose actual MQTT connection state. Active-session config changes, reliable delivery and offline storage remain unimplemented. See [Web UI](10_web_interface.md) and [TCP Client plan](09_tcp_client.md).
 
 ## References
 

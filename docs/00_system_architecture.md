@@ -1,229 +1,147 @@
 # IoT Edge — System Architecture
 
-**Document:** 00_system_architecture  
-**Revision:** 0.3 — Illustrated architecture and development roadmap  
-**Date:** 2026-11-28  
-**Target:** Zephyr RTOS v4.3.0 / STM32 NUCLEO-H563ZI
+**Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
+**Revision:** 0.4 — Implementation baseline and roadmap  
+**Date:** 2026-12-05
 
 ## 1. Purpose and scope
 
-IoT Edge is a modular embedded connectivity platform for acquiring device data, exchanging information with remote systems, and controlling device functions through configurable network services. It is intended to be a reusable application architecture rather than a collection of isolated protocol demonstrations.
+IoT-Edge is a modular embedded connectivity platform and a practical Zephyr learning project. It acquires device data, publishes telemetry and exposes a local web configuration interface. The current baseline is Ethernet/IPv4, a RAM configuration manager, HTTP server and MQTT client. Keep hardware acquisition, data representation, configuration and transport independent. See [documentation index](README.md) for source provenance and test scope.
 
-The platform shall support independent communication services, multiple network interfaces, persistent and remotely editable configuration, event-driven internal communication, and explicit service lifecycle management. Hardware-specific functionality shall remain behind device services and Zephyr driver interfaces.
+## 2. Current architecture
 
-This document describes the target architecture, not a claim that all components have been implemented or tested.
+```mermaid
+flowchart TD
+  WEB[Browser dashboard] <-->|HTTP GET / PUT| HTTP[HTTP Server]
+  SHELL[UART shell] <--> CFG[Configuration Manager]
+  HTTP <--> CFG
+  DEFAULT[Embedded default JSON] --> CFG
+  CFG -->|snapshot / events| TM[Telemetry Manager]
+  CFG -->|snapshot / events| MQTT[MQTT Client]
+  CFG -->|startup snapshot| TCP[TCP Client prototype]
+  GNSS[Simulated GNSS] --> TM
+  SENSOR[Temperature provider] --> TM
+  IO[GPIO / I/O provider] --> TM
+  SYS[System and service states] --> TM
+  TM --> JSON[Central JSON Schema]
+  HTTP --> JSON
+  CFG --> JSON
+  JSON -->|encoded telemetry via producer| BUS[outbound_data_chan]
+  BUS --> MQTT
+  BUS -. planned .-> TCP
+  MQTT --> NET[Zephyr sockets / Network Manager]
+  HTTP --> NET
+  TCP --> NET
+  NET --> ETH[Ethernet / DHCP / DNS]
+```
 
-## 2. System overview
-
-![Target system architecture](assets/system_architecture.svg)
-
-Solid arrows represent conceptual interactions; dashed arrows highlight protocol data paths or optional remote interactions. Zbus is a control/event mechanism, not a mandatory transport for network payloads.
-
-| Component | Responsibility |
-| --- | --- |
-| Network Manager | Interface readiness, IP configuration, connectivity events and interface selection policy |
-| Configuration Manager | Factory defaults, persistent overrides, validation, active configuration and update coordination |
-| System Manager | Startup sequencing, service lifecycle, health and recovery policy |
-| Communication services | TCP client/server, MQTT client, HTTP client/server and FTP functionality |
-| Device services | Sensor acquisition, PWM, GPIO and other hardware-facing functions |
-| IPC | Typed events, commands, telemetry and service coordination |
-| Zephyr platform | Kernel, scheduling, networking, drivers, storage and logging |
+The JSON module is a synchronous codec, not a thread or a publisher; the Telemetry Manager owns publication. MQTT owns the broker session. HTTP reads providers directly for its dashboard responses. It does not consume the telemetry queue. The TCP prototype currently opens and closes one connection; it is not a telemetry consumer yet.
 
 ## 3. Design principles
 
-- Separate responsibilities into cohesive C/H modules with explicit public interfaces.
-- Give independent blocking protocol services their own execution contexts; use workqueues or shared workers for short bounded tasks where appropriate.
-- Avoid direct dependencies between unrelated services. Publish state and commands through defined IPC contracts.
-- Separate build-time capabilities from runtime operating parameters.
-- Keep network and hardware abstractions independent of application protocols.
-- Use bounded memory, finite timeouts, controlled retries and observable error handling.
+- Use cohesive modules and narrow public C interfaces. Keep socket ownership inside each transport.
+- Separate Devicetree (hardware), Kconfig/CMake (compiled features), and JSON (runtime behavior).
+- Use fixed-capacity buffers, bounded waits, explicit ownership, error reporting and measured stack sizes.
+- Prefer simple loops and native Zephyr APIs; introduce SMF or extra worker threads only when they solve a demonstrated problem.
+- Do not equate a configuration schema with an implemented service, nor a successful local send with remote delivery.
 
-## 4. Network management
+## 4. Module inventory
 
-![Multi-interface networking](assets/network_interfaces.svg)
+| Component | Current behavior | Next work |
+|---|---|---|
+| Network Manager | Default Ethernet interface, DHCP, readiness events | Multiple interfaces, recovery policies |
+| Device providers | GPIO, PWM, UART, MCU temperature, simulated GNSS, I/O, system info | Physical GNSS, more sensors, DMA |
+| Configuration Manager | Embedded defaults, validated RAM snapshots, field/JSON updates, events | Persistence, complete integration tests |
+| JSON Schema | Shared native descriptors and generic encode/decode | Boundary and schema compatibility tests |
+| Telemetry Manager | Four independent reporting periods; Zbus publication | Runtime scheduling stress tests |
+| MQTT Client | DNS, connect, subscribe, poll, keepalive, QoS 0 publish, reconnect | Active-session config changes, real state reporting |
+| TCP Client | One IPv4 connect/close attempt | Next: persistent connection and Zbus transport |
+| HTTP Server | Embedded UI, status, GNSS, system info, seven config endpoints | Concurrency/security/resource tests |
+| TCP Server / UDP / HTTP Client / FTP Client | Configuration contract only | Implement transport services |
+| Command Manager / NVS / SMF / cellular | Planned | Not yet implemented |
 
-Ethernet is the initial interface. Wi-Fi and cellular PPP are planned extensions. The names eth0, wlan0 and ppp0 are conceptual labels, not guaranteed Zephyr interface identifiers.
+## 5. Configuration and IPC
 
-The Network Manager shall track readiness per interface. Ethernet and Wi-Fi may use independent DHCP clients or static addressing; PPP obtains IP parameters through its own negotiation. Link readiness, IP address availability and remote endpoint reachability are distinct conditions.
+`config_init()` parses embedded defaults into `app_config`. Runtime updates operate on validated RAM snapshots under a mutex. Service-specific change bits wake consumers; events coalesce and are not a multi-consumer broadcast. Telemetry and MQTT already use the events in different lifecycle phases. The current TCP prototype reads configuration only at startup. Reboot restores embedded defaults. See [Configuration Manager](03_configuration_manager.md) and [JSON Schema](08_json_schema.md).
 
-A default interface is a routing preference, not proof of connectivity or a guarantee that all sockets use it. Explicit interface selection and failover behavior shall be verified against Zephyr routing and socket capabilities. Existing connections may need to be recreated when the selected path changes.
+The outbound Zbus channel carries bounded encoded JSON messages. Message Subscribers receive queued copies, unlike ordinary subscribers that read the latest channel value. MQTT enables reception only when its session is ready and discards queued data on disconnect. No offline queue or guaranteed delivery is provided. See [Telemetry Manager](06_telemetry_manager.md) and [MQTT service](07_mqtt_service.md).
 
-Network event callback initialization prepares the callback object and event mask; registration attaches it to the network management subsystem. Initial state shall also be checked so that events occurring before registration do not leave the application with stale state.
+## 6. Startup and execution
 
-See `ethernet.md` for hardware and driver configuration. Detailed Network Manager API and policy belong in `network_management.md` (when available in the repository).
+`main()` initializes configuration, Network Manager, HTTP Server, TCP Client, PWM, application I/O, Telemetry Manager and MQTT Client (subject to build options). Static peripheral threads may execute before `main()`. HTTP startup does not require DHCP to have finished. MQTT waits for network readiness; the telemetry producer can run without Internet access. There is no separate System Manager or Configuration Manager worker thread in the current implementation.
 
-## 5. Communication services
+| Context | Responsibility |
+|---|---|
+| Main | Initialization and startup error handling |
+| Network management callbacks | Track default interface readiness |
+| Telemetry thread | Deadline-driven report generation |
+| MQTT thread | Own MQTT session and subscriber queue |
+| TCP prototype thread | One-shot connection demonstration |
+| Zephyr HTTP server | Static resources and API callbacks |
+| Peripheral threads / interrupts | Sampling, hardware events and output control |
 
-| Service | Typical runtime parameters | Responsibilities |
-| --- | --- | --- |
-| TCP client | Enabled, host, port, retry interval, timeout | Connect, exchange data, detect disconnect, reconnect |
-| TCP server | Enabled, bind address, port, client limit | Listen, accept, manage sessions |
-| MQTT client | Broker, port, client ID, topics, QoS, keepalive, retry | Publish telemetry, subscribe to commands, reconnect |
-| HTTP client | Base URL, timeout, retry, TLS policy | Request/response communication |
-| HTTP server | Bind address, port, access policy | Local API and web configurator |
-| FTP service | Endpoint, port, transfer mode, timeout | File transfer; client/server scope to be finalized |
+See `prj.conf`, Kconfig and generated build `.config` for actual thread and resource budgets.
 
-Each service shall own its sockets and connection state. Configuration changes shall be delivered to the owner rather than modifying live socket state from another thread. Plain FTP is unsuitable for sensitive production transfers; secure transfer requirements must be decided separately.
-
-## 6. Configuration management
-
-![Configuration lifecycle](assets/configuration_lifecycle.svg)
-
-### 6.1 Build-time versus runtime
-
-Kconfig and CMake select compiled capabilities. Devicetree describes hardware. Runtime configuration controls the behavior of compiled services without rebuilding firmware. A runtime setting cannot enable functionality omitted from the build.
-
-### 6.2 Configuration layers
-
-1. Factory defaults embedded in firmware.
-2. Persistent custom configuration stored on the device.
-3. Validated active configuration consumed by services.
-
-If no valid custom configuration exists, factory defaults shall provide a deterministic baseline. Partial overrides shall follow a documented merge policy. Invalid or incompatible configuration shall not silently replace the last known good configuration.
-
-LittleFS with a versioned JSON document is the proposed initial implementation; storage partitioning, filesystem support and memory cost must be validated. Zephyr Settings with a suitable backend remains an alternative, not an additional mandatory storage layer.
-
-Illustrative configuration (not a finalized schema):
-
-```json
-{
-  "schema_version": 1,
-  "tcp_client": {"enabled": true, "host": "example.net", "port": 9000, "retry_ms": 5000},
-  "mqtt": {"enabled": false, "host": "broker.example.net", "port": 8883, "publish_topic": "iot-edge/telemetry", "subscribe_topic": "iot-edge/command", "keepalive_s": 60},
-  "http_server": {"enabled": true, "port": 8080}
-}
-```
-
-Example endpoints are placeholders. Credentials shall not be stored in publicly readable configuration or logged.
-
-### 6.3 Remote configurator
-
-![Remote configuration update flow](assets/remote_configuration.svg)
-
-Conceptual transaction: exact staging, commit and rollback semantics require power-loss testing.
-
-The HTTP server is intended to host a browser-based IoT Edge Configurator and a configuration API. Proposed operations include reading redacted configuration, submitting a candidate, applying validated changes and restoring factory defaults. API paths such as `GET /api/config` and `PUT /api/config` are provisional.
-
-The Configuration Manager shall validate types, ranges, cross-field constraints and schema versions. Updates shall be serialized, coordinated with service owners and committed using a power-loss-aware persistence strategy. Failed updates shall preserve or restore the last known good state. Network changes that could disconnect the configurator require an explicit recovery mechanism, such as a confirmation timeout or local recovery interface.
-
-## 7. IPC and state management
-
-![IPC and Zbus architecture](assets/ipc_zbus.svg)
-
-Illustrative typed channels; arrows show logical publisher-to-consumer flow.
-
-Use Zbus for typed publish/subscribe state and event distribution. Use `k_msgq` or FIFO where queued delivery and ownership semantics are needed, and semaphores/mutexes for synchronization. Define delivery guarantees, queue capacity and overflow policy per message type; do not assume every Zbus subscriber receives every intermediate value.
-
-Suggested channels include network state, configuration revision, temperature telemetry, PWM commands and service status. Large payloads should use bounded buffers with explicit ownership rather than being copied through every event channel.
-
-Zephyr SMF is the proposed framework for explicit service and system state machines. A typical client lifecycle is DISABLED → WAIT_NETWORK → CONNECTING → ONLINE → BACKOFF. Configuration updates, network loss and stop requests shall trigger defined transitions. The System Manager coordinates lifecycle policy; protocol threads own their connection state.
-
-![Proposed client state machine](assets/service_state_machine.svg)
-
-The diagram shows representative transitions, not an exhaustive SMF transition table. Stop and configuration events must be handled in every applicable state.
-
-## 8. Execution and startup
-
-![Thread and execution architecture](assets/thread_architecture.svg)
-
-Execution contexts are conceptual; final thread count and resource budgets remain open.
-
-| Context | Intended role |
-| --- | --- |
-| Main / system manager | Initialize dependencies and supervise lifecycle |
-| Network manager | Process interface events and publish readiness |
-| Protocol threads | Blocking socket operations and independent service loops |
-| Device worker | Periodic sensor acquisition and bounded hardware operations |
-| Configuration worker | Validate, apply and persist configuration changes |
-
-![System startup sequence](assets/system_startup.svg)
-
-Startup sequence: initialize logging and device/storage dependencies; load and validate configuration; initialize IPC and register network events; start configured interfaces; start enabled services according to their dependencies. A local server may start before external Internet connectivity exists if its bind requirements are satisfied.
-
-Thread priorities, stack sizes and queue depths shall be measured rather than fixed prematurely. Avoid blocking network callbacks and holding shared locks across socket or flash operations.
-
-## 9. Observability, security and reliability
-
-Use Zephyr logging (`LOG_MODULE_REGISTER`, `LOG_INF`, `LOG_DBG`, `LOG_WRN`, `LOG_ERR`) with build profiles and per-module filtering instead of scattered unconditional debug prints. Production logging shall avoid secrets and sensitive payloads.
-
-Remote configuration requires authentication, authorization, protected transport and input validation before deployment. TLS credentials and trust anchors require a defined provisioning strategy. Watchdog supervision, bounded retries with backoff, resource monitoring, recovery after network loss, and power-loss-safe configuration updates shall be validated. OTA and secure boot are future architecture topics, not implemented capabilities.
-
-## 10. Proposed source organization
+## 7. Source organization
 
 ```text
 iot-edge/
-├── CMakeLists.txt
-├── Kconfig
-├── prj.conf
-├── conf/
-├── src/
-│   ├── main.c
-│   ├── network_manager.c
-│   ├── config_manager.c
-│   ├── system_manager.c
-│   ├── app_zbus.c
-│   ├── tcp_client.c
-│   ├── tcp_server.c
-│   ├── mqtt_client.c
-│   ├── http_client.c
-│   ├── http_server.c
-│   └── ftp_service.c
-├── include/
-├── boards/
-└── docs/
-    ├── 00_system_architecture.md
-    ├── ethernet.md
-    ├── network_management.md
-    └── assets/
+  boards/
+  config/default_config.json
+  include/
+  src/
+    main.c
+    json_schema.c
+    config_manager/config_manager.c
+    ipc/app_zbus.c
+    network/network_manager.c
+    peripherals/
+    sensors/
+    services/http/http_server.c
+    services/mqtt/mqtt_client.c
+    services/tcp/tcp_client.c
+    shell/shell_config.c
+    system/system_info.c
+    telemetry/telemetry_manager.c
+    connectivity/cellular.c
+  docs/
+  CMakeLists.txt
+  Kconfig
+  prj.conf
 ```
 
-This is a proposed organization, not an inventory of the current repository. New C source files should include a concise filename, purpose, creation date and SPDX license header using the actual project license.
+The embedded browser assets are generated into gzip include files at build time. See [HTTP Server](05_http_server.md) for the resource contract.
 
-## 11. Development roadmap
+## 8. Development roadmap
 
-![Development roadmap and session status](assets/development_roadmap.svg)
+| Sequence | Topic | Status |
+|---|---|---|
+| 1 | Ethernet, logging, configuration, JSON, shell | Implemented |
+| 2 | HTTP dashboard and runtime API | Implemented; latest build reported working |
+| 3 | Telemetry scheduling, Zbus and MQTT | Target publication demonstrated |
+| 4 | TCP Client persistent connection | **Next session** — design only |
+| 5 | Zephyr Settings / NVS | Proposed after TCP Client |
+| 6 | Service state reporting | Planned |
+| 7 | TCP Server / UDP / HTTP Client / FTP Client | Configuration ready, transport pending |
+| 8 | Command Manager | Deferred by project decision |
+| 9 | SMF / UART DMA | Planned learning topics |
+| 10 | Cellular PPP / USB Host / multiple interfaces | Planned |
+| 11 | Security, watchdog, diagnostics, FOTA | Planned |
 
-Status baseline: 2026-11-28. This table is the master session tracker. Update it after each subsystem session; status reflects reported progress, not independently verified hardware tests.
+See [TCP Client](09_tcp_client.md) for the agreed next-session design. The ordering after TCP and storage is provisional, not a committed schedule.
 
-| No | Session | Scope | Status |
-| --- | --- | --- | --- |
-| 01 | Zephyr Network Management | Ethernet, DHCP, DNS, Network Manager | V1 complete |
-| 02 | Zephyr Logging | Logging, filtering, debug/release | Next |
-| 03 | IoT-Edge Configuration Manager | JSON, default config, runtime config | Planned |
-| 04 | Zephyr Flash & Storage | Flash partitions, NVS, Settings, LittleFS | Planned |
-| 05 | Zephyr TCP Client & Server | BSD sockets, send/recv, reconnect | Started |
-| 06 | Zephyr HTTP Client & Server | HTTP, REST API, web server | Planned |
-| 07 | IoT-Edge Configurator | HTML, CSS, JS, Web UI | Planned |
-| 08 | Zephyr MQTT | Publish/subscribe, telemetry | Planned |
-| 09 | Zephyr FTP | File transfer | Planned |
-| 10 | Zephyr IPC & Zbus | Inter-thread communication | Planned |
-| 11 | Zephyr SMF | State machine architecture | Planned |
-| 12 | Zephyr Cellular Networking | PPP, USB Host, LTE/5G | Planned |
-| 13 | IoT-Edge Security | TLS, authentication, certificates | Planned |
+## 9. Target architecture and historical illustrations
 
-**Next session:** Zephyr Logging. Replace application `printk` diagnostics with module-based logging; verify filtering, UART backend, and debug/release profiles.
+The original architecture illustrations describe the longer-term design. They are preserved here for reference, **not** as implementation status or current API contracts.
 
-The session order is a working plan, not a strict dependency graph. Define configuration and IPC contracts early; persistence depends on storage, the web configurator depends on HTTP and configuration APIs, and security must be considered before exposing remote management. TCP work already started may resume after logging and configuration foundations.
+![Original target architecture](assets/architecture/system_architecture.svg)
 
-### 11.1 Session completion checklist
+![Future multiple interfaces](assets/architecture/network_interfaces.svg)
 
-- [ ] Study Zephyr subsystem and APIs.
-- [ ] Define module architecture and interfaces.
-- [ ] Integrate Kconfig and CMake.
-- [ ] Implement C/H sources with standard file headers.
-- [ ] Test on STM32 NUCLEO-H563ZI.
-- [ ] Prepare subsystem Markdown documentation and SVG assets.
-- [ ] Commit using Conventional Commits.
-- [ ] Update this roadmap and affected architecture decisions.
+![Proposed client state machine](assets/architecture/service_state_machine.svg)
 
-## 12. Architecture decisions to finalize
+Other original diagrams (startup, threads, configuration lifecycle, IPC and old roadmap) remain under `assets/architecture/`. Their earlier storage and session assumptions are superseded by this document.
 
-- Configuration schema, storage backend and flash partition layout.
-- Service restart versus hot reload policy and rollback semantics.
-- IPC delivery guarantees, thread budgets and network failover policy.
-- FTP scope and secure transfer protocol; authentication and credential provisioning.
-- Wi-Fi hardware, cellular modem transport (UART PPP or future USB host), OTA and watchdog strategy.
+## 10. Security and verification
 
-## 13. Documentation policy
-
-This document is the system-level reference. Detailed subsystem design, APIs, Kconfig settings, implementation examples and verification procedures belong in separate technical documents. Store reusable diagrams in `docs/assets/` and reference them using relative paths. Preserve existing documentation and assets when adding new files.
+HTTP and device-side MQTT are development interfaces without demonstrated authentication or TLS. Do not expose them to untrusted networks. No persistent secrets, update mechanism, guaranteed delivery or production readiness is claimed. Recheck HTTP concurrent requests, event wake-up behavior, all-service configuration updates, buffer exhaustion, stack high-water marks and network interruption before expanding the system.

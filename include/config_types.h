@@ -4,7 +4,7 @@
  * @file config_types.h
  * @brief Application configuration type definitions.
  * @author Mehmet Cihangir
- * @date 2026-12-04
+ * @date 2026-12-05
  */
 
 #ifndef CONFIG_TYPES_H
@@ -21,6 +21,9 @@ enum config_id {
     CONFIG_TCP_CLIENT,
     CONFIG_TCP_SERVER,
     CONFIG_MQTT_CLIENT,
+    CONFIG_UDP,
+    CONFIG_HTTP_CLIENT,
+    CONFIG_FTP_CLIENT,
     CONFIG_ID_COUNT
 };
 
@@ -28,58 +31,92 @@ enum config_id {
  * @brief Telemetry configuration.
  */
 struct telemetry_config {
-    bool enabled;
-    int32_t gnss_interval_ms;
-    int32_t sensors_interval_ms;
-    int32_t io_interval_ms;
-    int32_t system_interval_ms;
+    bool enabled;                   /**< Enable telemetry reporting. */
+    int32_t gnss_interval_ms;        /**< GNSS report interval. */
+    int32_t sensors_interval_ms;     /**< Sensor report interval. */
+    int32_t io_interval_ms;          /**< I/O report interval. */
+    int32_t system_interval_ms;      /**< System report interval. */
 };
 
 /**
  * @brief TCP client configuration.
  */
 struct tcp_client_config {
-    bool enabled;
-    char host[256];
-    int32_t port;
-    int32_t connect_timeout_ms;
-    int32_t reconnect_interval_ms;
+    bool enabled;                   /**< Enable TCP client service. */
+    char host[256];                  /**< Remote host address. */
+    int32_t port;                    /**< Remote port. */
+    int32_t connect_timeout_ms;      /**< Connection timeout. */
+    int32_t reconnect_interval_ms;   /**< Reconnection interval. */
 };
 
 /**
  * @brief TCP server configuration.
  */
 struct tcp_server_config {
-    bool enabled;
-    char bind_address[46];
-    int32_t port;
-    int32_t max_clients;
+    bool enabled;                   /**< Enable TCP server service. */
+    char bind_address[46];           /**< Local bind address. */
+    int32_t port;                    /**< Local listening port. */
+    int32_t max_clients;             /**< Maximum connected clients. */
+};
+
+/**
+ * @brief UDP configuration.
+ */
+struct udp_config {
+    bool enabled;                   /**< Enable UDP service. */
+    char host[256];                  /**< Destination host address. */
+    int32_t port;                    /**< Destination port. */
+    int32_t local_port;              /**< Local port, 0 for automatic. */
 };
 
 /**
  * @brief MQTT client configuration.
  */
 struct mqtt_client_config {
-    bool enabled;
-    char host[128];
-    int32_t port;
-    char client_id[64];
-    char publish_topic[128];
-    char subscribe_topic[128];
-    int32_t keepalive_sec;
-    int32_t reconnect_interval_ms;
+    bool enabled;                   /**< Enable MQTT client service. */
+    char host[128];                  /**< MQTT broker address. */
+    int32_t port;                    /**< MQTT broker port. */
+    char client_id[64];              /**< MQTT client identifier. */
+    char publish_topic[128];         /**< Outbound message topic. */
+    char subscribe_topic[128];       /**< Inbound message topic. */
+    int32_t keepalive_sec;           /**< MQTT keepalive interval. */
+    int32_t reconnect_interval_ms;   /**< Reconnection interval. */
+};
+
+/**
+ * @brief HTTP client configuration.
+ */
+struct http_client_config {
+    bool enabled;                   /**< Enable HTTP client service. */
+    char url[256];                   /**< Remote server endpoint URL. */
+    int32_t timeout_ms;              /**< HTTP request timeout. */
+};
+
+/**
+ * @brief FTP client configuration.
+ */
+struct ftp_client_config {
+    bool enabled;                   /**< Enable FTP client service. */
+    char host[256];                  /**< FTP server address. */
+    int32_t port;                    /**< FTP server port. */
+    char username[64];               /**< FTP username. */
+    bool passive_mode;              /**< Enable passive FTP mode. */
+    int32_t connect_timeout_ms;      /**< Connection timeout. */
 };
 
 /**
  * @brief Complete application configuration.
  */
 struct app_config {
-    int32_t version;
+    int32_t version;                 /**< Configuration format version. */
 
     struct telemetry_config telemetry;
     struct tcp_client_config tcp_client;
     struct tcp_server_config tcp_server;
+    struct udp_config udp;
     struct mqtt_client_config mqtt_client;
+    struct http_client_config http_client;
+    struct ftp_client_config ftp_client;
 };
 
 #endif /* CONFIG_TYPES_H */

@@ -28,7 +28,7 @@ CONFIG_APP_CONFIG_SHELL=y
 
 ```cmake
 target_sources_ifdef(CONFIG_APP_CONFIG_SHELL
-    app PRIVATE src/config_manager/config_shell.c
+    app PRIVATE src/shell/shell_config.c
 )
 ```
 
@@ -36,13 +36,13 @@ Kconfig defines the feature and its dependencies; prj.conf enables it; CMake con
 
 ## 3. Registering a root command
 
-`src/config_manager/config_shell.c`:
+`src/shell/shell_config.c`:
 
 ```c
 /**
  * SPDX-License-Identifier: Apache-2.0
  *
- * @file config_shell.c
+ * @file shell_config.c
  * @brief Shell interface for application configuration management.
  * @author Mehmet Cihangir
  * @date 2026-11-29
@@ -124,15 +124,24 @@ SHELL_CMD_REGISTER(config, &config_subcommands,
 
 The root displays help. GET receives three arguments including `get`; SET receives four including `set`.
 
-## 6. Generic parameter descriptors
+## 6. Generic parameter handling
 
-Private headers `config_param_descr.h` and `config_param_tables.h` define shared metadata: name, type, byte offset and field size. Macros `CONFIG_PARAM_BOOL`, `CONFIG_PARAM_INT32` and `CONFIG_PARAM_STRING` use stringification, `offsetof` and `sizeof` to derive metadata from C structures. The tables cover all nine TCP client/server fields. These are separate from the JSON parsing descriptors.
+The old `config_param_descr.h` and `config_param_tables.h` metadata are superseded by the central native JSON descriptors. Shell `config get <service> <field>` and `config set <service> <field> <value>` delegate to `config_get_field()` and `config_set_field()`. The manager uses descriptor names, types and offsets for conversion and validation, without a JSON round trip.
 
-`find_param()` resolves a parameter name. `set_param()` converts shell text into a typed field in a local snapshot; the service setter validates and commits it. `get_param()` reads the field from a getter snapshot, checks descriptor bounds and field size, and prints BOOL, INT32 or a bounded NUL-terminated STRING. Numeric and boolean reads use memcpy to local typed variables. SHOW uses typed snapshots for both services.
+The archived `config show` implementation explicitly prints four groups (telemetry, TCP Client, TCP Server, MQTT Client). The manager patch adds UDP, HTTP Client and FTP Client to generic get/set. Confirm or extend `config show` in the local checkout; a generic show implementation is not established by the supplied sources.
 
-Generic behavior is at the parameter level: adding MQTT requires a new service struct, descriptors, validation, typed APIs and service dispatch. Existing conversions can be reused for the three supported types.
+```text
+config get telemetry gnss_interval_ms
+config set telemetry gnss_interval_ms 10000
+config get mqtt_client port
+config get udp local_port
+config get http_client timeout_ms
+config get ftp_client passive_mode
+```
 
-## 7. Verified terminal examples
+These are current command examples, not a recorded full target test. Changes are RAM-only.
+
+## 7. Historical verified terminal examples (before MQTT group)
 
 ```text
 uart:~$ config set tcp_client port 5050
@@ -151,6 +160,7 @@ uart:~$ config get tcp_client unknown
 Unsupported parameter: unknown
 uart:~$ config get mqtt_client port
 Unsupported service: mqtt_client
+# Historical output; MQTT is now a supported manager group.
 ```
 
 | Hardware test | Result |
@@ -175,7 +185,7 @@ Runtime changes are volatile. The default JSON is loaded at boot. No automatic l
 
 ## 9. Next steps
 
-The baseline shell is complete. Chapter 05 will introduce the HTTP server and browser configurator using the same configuration APIs. Persistence (NVS), Zbus notifications and live service updates are deferred. Do not expose unauthenticated configuration writes to untrusted networks.
+Verify generic get/set for all seven groups on target, expand `config show` if necessary, and confirm validation errors preserve previous values. Persistence and reset commands are not implemented. See [Configuration Manager](03_configuration_manager.md).
 
 ## References
 

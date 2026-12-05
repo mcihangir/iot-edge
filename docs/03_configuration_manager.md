@@ -1,14 +1,14 @@
 # 03 — Configuration Manager
 
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
-**Updated:** 2026-12-04  
-**Status:** Core, Shell and HTTP TCP Client configuration tested on target. Live service reconfiguration and persistence pending.
+**Updated:** 2026-12-05  
+**Status:** Seven configuration groups and generic HTTP endpoints added; latest build reported working. Persistence and full live-service testing pending.
 
 ## 1. Purpose and architecture
 
 A central manager owns the runtime configuration. Internal services read C structure snapshots; Shell uses field/value strings; HTTP uses JSON. Future MQTT, TCP and UART configuration interfaces can reuse the same public API. No separate configuration API layer or dedicated manager thread is required.
 
-![Architecture](assets/configuration_manager/architecture.svg)
+The original architecture diagram is retained in `assets/configuration_manager/` as a historical illustration. The current codec is [centralized](08_json_schema.md).
 
 ## 2. Source organization
 
@@ -17,7 +17,8 @@ config/default_config.json
 include/config_types.h
 include/config_manager.h
 src/config_manager/config_manager.c
-src/config_manager/config_schema.h
+include/json_schema.h
+src/json_schema.c
 src/shell/shell_config.c
 src/services/http/http_server.c
 ```
@@ -26,13 +27,20 @@ The previous service-specific setters and separate descriptor/validation files a
 
 ## 3. Default configuration and runtime representation
 
-Example defaults (TCP Client enable state can be changed for testing):
+The last complete archive contains the following four-group defaults (historical base, not a complete seven-group boot document):
 
 ```json
 {
     "version": 1,
-    "tcp_client": {
+    "telemetry": {
         "enabled": true,
+        "gnss_interval_ms": 10000,
+        "sensors_interval_ms": 20000,
+        "io_interval_ms": 30000,
+        "system_interval_ms": 60000
+    },
+    "tcp_client": {
+        "enabled": false,
         "host": "192.168.1.100",
         "port": 5000,
         "connect_timeout_ms": 5000,
@@ -43,41 +51,37 @@ Example defaults (TCP Client enable state can be changed for testing):
         "bind_address": "0.0.0.0",
         "port": 6000,
         "max_clients": 3
+    },
+    "mqtt_client": {
+        "enabled": true,
+        "host": "test.mosquitto.org",
+        "port": 1883,
+        "client_id": "iot-edge-h563zi-test-8f31",
+        "publish_topic": "iot-edge/h563zi-test-8f31/telemetry",
+        "subscribe_topic": "iot-edge/h563zi-test-8f31/command",
+        "keepalive_sec": 60,
+        "reconnect_interval_ms": 10000
     }
 }
 ```
 
-```c
-enum config_id {
-    CONFIG_TCP_CLIENT = 0,
-    CONFIG_TCP_SERVER,
-    CONFIG_ID_COUNT
-};
-struct tcp_client_config {
-    bool enabled;
-    char host[256];
-    int32_t port;
-    int32_t connect_timeout_ms;
-    int32_t reconnect_interval_ms;
-};
-struct tcp_server_config {
-    bool enabled;
-    char bind_address[46];
-    int32_t port;
-    int32_t max_clients;
-};
-struct app_config {
-    int32_t version;
-    struct tcp_client_config tcp_client;
-    struct tcp_server_config tcp_server;
-};
-```
+The subsequent manager and schema patches add `udp`, `http_client`, and `ftp_client`. Their final default values and final `config_types.h` are not included in those patches; consult the local checkout for exact defaults and string capacities. The current root requires all seven nested objects and `version: 1`.
 
-Fixed arrays own their string contents. The current TCP implementation accepts IPv4 addresses; DNS resolution is a future service feature. The server configuration exists even though the TCP Server service is not implemented.
+| Service name | Configuration fields |
+|---|---|
+| `telemetry` | enabled, gnss_interval_ms, sensors_interval_ms, io_interval_ms, system_interval_ms |
+| `tcp_client` | enabled, host, port, connect_timeout_ms, reconnect_interval_ms |
+| `tcp_server` | enabled, bind_address, port, max_clients |
+| `mqtt_client` | enabled, host, port, client_id, publish_topic, subscribe_topic, keepalive_sec, reconnect_interval_ms |
+| `udp` | enabled, host, port, local_port |
+| `http_client` | enabled, url, timeout_ms |
+| `ftp_client` | enabled, host, port, username, passive_mode, connect_timeout_ms |
+
+Fixed arrays own configuration strings. `config_id` and `app_config` must contain matching entries for all seven services. The FTP schema deliberately describes connection parameters, not transfer operations. HTTP URL validation does not establish HTTPS implementation. Only the existing TCP prototype and MQTT transport have code; the other new schemas are configuration contracts.
 
 ## 4. Build-time embedding and initialization
 
-![Build and initialization](assets/configuration_manager/build_and_parse.svg)
+Build pipeline: `default_config.json` → generated `default_config.inc` → writable startup copy → `json_decode(&schema_config_app, ...)` → validation → RAM configuration.
 
 ```cmake
 generate_inc_file_for_target(app
@@ -97,7 +101,7 @@ K_MUTEX_DEFINE(config_mutex);
 
 `config_init()` copies the embedded JSON into a temporary writable array, clears the runtime structure, parses it, checks the root presence mask and version, and validates each service. `main()` calls initialization before starting dependent services and stops initialization on failure. There is no persistent writable JSON copy or readiness-event wait in the current design.
 
-The root mask is `0x07`: version (bit 0), tcp_client (bit 1), tcp_server (bit 2). Negative parser results are errors. The previous key `config_version` must not be used with the current `version` descriptor. Nested required-field presence is not fully enforced.
+The updated root mask is `BIT64_MASK(schema_config_app.field_count)` (eight fields, `0xFF`). It checks top-level presence, not every nested field. Negative parser results are errors. The previous key `config_version` must not be used with the current `version` descriptor. Nested required-field presence is not fully enforced.
 
 ## 5. Native descriptor schema
 
@@ -107,7 +111,7 @@ JSON_OBJ_DESCR_PRIM(struct tcp_client_config, port, JSON_TOK_NUMBER)
 JSON_OBJ_DESCR_PRIM(struct tcp_client_config, enabled, JSON_TOK_TRUE)
 ```
 
-Native descriptors supply field name, offset, type and size. `config_service` associates an ID and name with the service offset, size, descriptor array and field count. This avoids maintaining a second field metadata table. The root descriptor uses nested objects. Descriptor tables are constant; runtime storage is a single `app_config`.
+Native descriptors supply field name, offset, type and size. `config_service` associates an ID and name with the service offset, size and pointer to a central `json_schema`. The schema provides the descriptor array and count. This avoids maintaining a second field metadata table. The root descriptor uses nested objects. Descriptor tables are constant; runtime storage is a single `app_config`.
 
 ## 6. Public API
 
@@ -132,11 +136,11 @@ bool config_wait_changed(enum config_id id, k_timeout_t timeout);
 | config_set_field | Parse and update one named field |
 | config_wait_changed | Wait for and consume a service change bit |
 
-Service names use underscores (`tcp_client`, `tcp_server`). The HTTP URL uses hyphens. The service name is passed separately from JSON. APIs run in thread context, not ISR context. JSON input must be writable. Integer-returning APIs return zero on success or negative errno on failure.
+Service names use underscores (`tcp_client`, `tcp_server`, etc.). The HTTP URL uses hyphens. The service name is passed separately from JSON. APIs run in thread context, not ISR context. JSON input must be writable. Integer-returning APIs return zero on success or negative errno on failure.
 
 ## 7. Validation and atomic updates
 
-![Update transaction](assets/configuration_manager/validation.svg)
+![Update transaction (conceptual)](assets/configuration_manager/validation.svg)
 
 The mutex covers snapshot, parsing/conversion, validation and commit. A temporary union holds only one service. Unspecified fields retain their previous values. A failed validation leaves the entire runtime configuration unchanged. Field setters use the same validation/commit path without a JSON round trip. Comparisons use described fields rather than structure padding.
 
@@ -148,6 +152,12 @@ The mutex covers snapshot, parsing/conversion, validation and commit. A temporar
 | connect_timeout_ms | 100–60000 |
 | reconnect_interval_ms | 100–3600000 |
 | max_clients | 1–10 |
+| Telemetry intervals | 0–INT32_MAX ms; zero disables group |
+| MQTT keepalive_sec | 0–65535; nonempty ID/topics; publish topic cannot contain `+` or `#` |
+| UDP local_port | 0–65535 |
+| HTTP url | http:// or https://, nonempty authority start, no whitespace; not full URI validation |
+| HTTP timeout_ms | 100–60000 |
+| FTP username | Nonempty |
 
 Field setter checks string capacity, integer conversion and boolean syntax (`true/false`, `1/0`). Full IP syntax validation is not part of the current simplified policy. Unknown JSON fields mixed with recognized fields, duplicate keys, escaping, fixed-buffer termination and malformed trailing input require dedicated parser tests. Do not interpret the successful rollback test as proof of strict JSON validation.
 
@@ -155,7 +165,7 @@ Field setter checks string capacity, integer conversion and boolean syntax (`tru
 
 `K_EVENT_DEFINE(config_event)` provides one bit per service (`BIT(id)`, maximum 32 IDs). A successful changed commit posts the bit after unlocking. Unchanged or rejected updates do not intentionally post. `config_wait_changed()` uses `k_event_wait_safe()` to consume the bit. Notifications can coalesce; consumers must read the latest snapshot. This is not a queued broadcast to multiple independent consumers of the same bit.
 
-Live service reconfiguration is pending. The current TCP Client does not yet consume the event or reconnect automatically on a configuration change.
+Telemetry waits on its event between deadlines. MQTT waits on its event when disabled or during reconnect delay; it does not apply changed settings inside an active session yet. The TCP prototype does not consume its event.
 
 ## 9. Shell and HTTP integration
 
@@ -167,7 +177,7 @@ config get tcp_server max_clients
 config set tcp_server max_clients 5
 ```
 
-Shell accesses public APIs only. HTTP uses `GET` and `PUT /api/v1/config/tcp-client`; partial update is supported. See [HTTP Server](05_http_server.md). TCP Server HTTP endpoint is not registered yet.
+Shell accesses public APIs only. HTTP exposes seven GET/PUT endpoints through one shared handler; see [HTTP Server](05_http_server.md). Shell generic get/set delegates to the manager, but the archive’s `config show` explicitly lists only the original four groups. The final expanded shell source was not supplied.
 
 ## 10. Kconfig and memory
 
@@ -177,11 +187,11 @@ CONFIG_APP_CONFIG_RUNTIME=y
 CONFIG_APP_CONFIG_SHELL=y
 ```
 
-Core initialization and structure getter remain available when runtime configuration is disabled. `APP_CONFIG_RUNTIME` selects events; `APP_CONFIG_SHELL` depends on runtime configuration and Shell. The mutex remains unconditional. HTTP runtime-off guards and the disabled build still require verification.
+Core initialization and structure getter remain available when runtime configuration is disabled. `APP_CONFIG_RUNTIME` selects events; `APP_CONFIG_SHELL` depends on runtime configuration and Shell. The mutex remains unconditional. The updated HTTP config resources are guarded by CONFIG_APP_CONFIG_RUNTIME; a runtime-off build still requires verification.
 
-Current structure footprint is 332 bytes (client 272, server 56, version 4). A recent symbol report showed 368 bytes of manager static RAM including mutex, event and logging metadata. Temporary JSON and service snapshots consume caller stack; they are not extra persistent buffers. Main stack is configured to 4096 bytes. Re-measure after adding new configuration groups.
+The old two-service footprint (332 bytes) is obsolete. Re-measure `sizeof(struct app_config)`, temporary union stack use, main stack headroom and symbol sizes after expansion. The archive uses a 4096-byte main stack. Avoid estimating exact RAM without the final type definitions and linker map.
 
-## 11. Target test record — 2026-12-04
+## 11. Historical target test record — 2026-12-04 (two-group version)
 
 | Test | Result |
 |---|---|
@@ -192,12 +202,12 @@ Current structure footprint is 332 bytes (client 272, server 56, version 4). A r
 | Partial PUT `{ "port": 5050 }` | PASS: 204; other fields unchanged |
 | Invalid PUT `{ "port": 70000, "enabled": true }` | PASS: 400 |
 | Readback after invalid PUT | PASS: port 5050, enabled false |
-| TCP Server HTTP GET | Expected 404; endpoint absent |
+| TCP Server HTTP GET | 404 in that historical build; now registered |
 | Event consumption, concurrency stress, runtime-off build | Pending |
 
 ## 12. Roadmap
 
-Keep the existing core. Add Telemetry and MQTT configuration groups next; extend HTTP with a common configuration handler after reviewing concurrent request ownership. Integrate runtime events into services. Persistent NVS storage, authentication and secret handling are future work. Runtime changes are currently volatile.
+The seven-group firmware build was reported working on 5 December. Explicit per-endpoint GET/PUT and runtime transition results are not available for every group. The next configuration development is persistence (Zephyr Settings / NVS), after TCP Client. Define versioning, save policy, power-loss recovery and factory reset before implementing it. Changes currently remain volatile.
 
 ## References
 

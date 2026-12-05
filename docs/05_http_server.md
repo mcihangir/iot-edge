@@ -1,8 +1,8 @@
 # 05 — HTTP Server and Web Dashboard
 
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
-**Updated:** 2026-12-04  
-**Status:** Embedded web UI, dynamic REST resources and TCP Client configuration tested on target.
+**Updated:** 2026-12-05  
+**Status:** Embedded web UI and seven generic configuration endpoints; latest build reported working.
 
 ## 1. Purpose and architecture
 
@@ -71,80 +71,81 @@ static int status_handler(struct http_client_ctx *client, enum http_data_status 
 
 ## 5. REST API inventory
 
-| Method | Endpoint | Current behavior |
+| Method | Endpoint | Purpose |
 |---|---|---|
-| GET | `/api/v1/status` | Network, uptime, temperature, IP, service states |
-| GET | `/api/v1/system/info` | Device and firmware information |
-| GET | `/api/v1/gnss` | Simulated GNSS position |
-| GET | `/api/v1/config/tcp-client` | Runtime configuration JSON |
-| PUT | `/api/v1/config/tcp-client` | Partial configuration update |
-| GET/PUT | `/api/v1/config/tcp-server` | Not registered; GET verified 404 |
+| GET | `/api/v1/status` | Network, uptime, temperature, IP and reported states |
+| GET | `/api/v1/system/info` | Hardware/firmware identity |
+| GET | `/api/v1/gnss` | Simulated GNSS data |
+| GET/PUT | `/api/v1/config/telemetry` | Telemetry configuration |
+| GET/PUT | `/api/v1/config/tcp-client` | TCP Client configuration |
+| GET/PUT | `/api/v1/config/tcp-server` | TCP Server configuration |
+| GET/PUT | `/api/v1/config/udp` | UDP configuration |
+| GET/PUT | `/api/v1/config/mqtt-client` | MQTT configuration |
+| GET/PUT | `/api/v1/config/http-client` | HTTP Client configuration |
+| GET/PUT | `/api/v1/config/ftp-client` | FTP Client configuration |
 
-REST separates resources by URL and operations by HTTP method. This project uses PUT with partial-update semantics; that is an application convention rather than full resource replacement.
+System, Network and I/O Control configuration endpoints are not registered in the supplied HTTP patch. A configured service is not necessarily implemented.
 
 ### 5.1 Status
 
-Example from target testing:
+Example payload (illustrative, not a recorded response):
 
 ```json
-{
-    "network": "READY",
-    "uptime": 251,
-    "temperature": 34.531,
-    "ip_address": "10.134.104.96",
-    "services": {
-        "HTTP Server": "Running",
-        "Network Manager": "READY",
-        "Temperature Sensor": "Data available",
-        "GNSS": "Simulation",
-        "TCP Client": "Error",
-        "TCP Server": "Not implemented",
-        "MQTT Client": "Not implemented",
-        "HTTP Client": "Not implemented",
-        "FTP Client": "Not implemented"
-    }
-}
+{"network":"READY","uptime":251,"temperature_mc":34531,"temperature_valid":true,"ip_address":"10.134.104.96","services":{"HTTP Server":"Running","TCP Client":"Idle","MQTT Client":"Unknown"}}
 ```
 
-Uptime is seconds from `k_uptime_get()/1000`; temperature is Celsius, formatted from millidegrees without floating-point printf. Missing temperature is JSON null. Service states are readable strings; a packed 32-bit status code is planned, not implemented.
+Uptime is seconds; temperature is millidegrees Celsius. `temperature_valid` indicates whether the value may be displayed. `schema_status` defines the serialized members, not the initializer alone. The supplied schema patch still lists legacy provider status keys (Network Manager, Temperature Sensor, GNSS) and omits UDP in its descriptor; the HTTP patch initializes UDP. The exact final synchronized header/descriptor was not supplied. The browser accepts absent states and displays only the seven communication services. MQTT state in this HTTP patch is `Unknown` despite successful MQTT publishing; no live MQTT state accessor is wired here.
 
 ### 5.2 System information
 
-Fields: `device_name`, `board`, `mcu`, `architecture`, `os`, `os_version`, `app_version`, `flash_kb`, `ram_kb`. This relatively static information is separate from telemetry.
+Fields: `device_name`, `board`, `mcu`, `architecture`, `os`, `os_version`, `app_version`, `flash_kb`, `ram_kb`.
 
 ### 5.3 GNSS
 
-Fields: `latitude`, `longitude` (degrees), `altitude` (m), `speed` (m/s), `satellites`, `fix`, `simulated`. The handler converts fixed-point values to decimal JSON. GNSS is currently simulated. UTC, heading, DOP and accuracy estimates are future extensions.
+Uses `schema_gnss`: `type`, `latitude_e6`, `longitude_e6`, `altitude_mm`, `speed_mm_s`, `satellites`, `fix`, `simulated`. Coordinates are scaled integers. Browser converts to degrees/metres/km/h. GNSS remains simulated.
 
-## 6. Configuration GET and PUT
+## 6. Generic configuration GET and PUT
 
-![Configuration request flow](assets/http_server/config_flow.svg)
+`HTTP_CONFIG_RESOURCE_DEFINE` registers each URL with a service name, its own context and a bounded buffer. All endpoints share `http_config_handler`, dispatching to `http_config_get_handler` or `http_config_put_handler`. GET delegates to `config_get_json`; PUT accumulates fragments and invokes `config_set_json` on the final chunk. An abort resets request state. PUT intentionally applies a partial update rather than full resource replacement.
 
-The current TCP Client GET handler delegates serialization to `config_get_json("tcp_client", ...)`. PUT accumulates request fragments in a bounded writable buffer, adds a NUL terminator, and delegates parsing, validation and atomic commit to `config_set_json("tcp_client", ...)`. The buffer length is reset on completion or abort. HTTP no longer owns configuration descriptors or value validation.
+| Endpoint group | Buffer bytes |
+|---|---:|
+| telemetry | 512 |
+| tcp-client | 2048 |
+| tcp-server | 512 |
+| udp | 2048 |
+| mqtt-client | 4096 |
+| http-client | 2048 |
+| ftp-client | 3072 |
 
-```json
-{"port": 5050}
+Total per-resource arrays: 14336 bytes, excluding contexts and 2048 bytes of status/system/GNSS response arrays. Buffers are shared between GET and PUT within each resource; separate resources have separate buffers. Same-resource concurrency, response lifetime and abort isolation still require testing.
+
+```mermaid
+flowchart LR
+  A[HTTP resource / user_data] --> B[Generic handler]
+  B -->|GET| C[config_get_json]
+  B -->|PUT fragments / final| D[config_set_json]
+  C --> E[Central schema / RAM snapshot]
+  D --> E
+  E --> F[HTTP status / response]
 ```
 
 | Result | HTTP status |
 |---|---|
 | Successful GET | 200 |
-| Successful PUT | 204, no body |
-| Invalid configuration (EINVAL/ERANGE) | 400 |
+| Successful PUT | 204 |
+| Invalid update (EINVAL, ERANGE, ENOSPC, E2BIG) | 400 |
+| Unknown resource/service | 404 |
+| Oversized request | 413 |
 | Other manager failure | 500 |
-| Missing resource | 404 |
-
-Oversized body handling and simultaneous request isolation need further tests. Do not assume that a single static request buffer is safe for every multi-client scenario. Generic handler reuse must preserve request ownership and response lifetime.
 
 ## 7. Dashboard behavior
 
-`app.js` uses Fetch API and JSON. Dashboard refreshes status and GNSS sequentially, approximately every five seconds after the previous refresh finishes. System information is cached in the page. Requests have a five-second timeout; navigation cancels old requests. Refresh pauses when the document is hidden and resumes on visibility change. Uptime is displayed as HH:MM:SS. Configuration forms read and write the corresponding REST resource.
-
-The GNSS map uses an external OpenStreetMap iframe. The browser needs internet access for map tiles; local device data can still be displayed offline. The map is not hosted by the MCU.
+See [Web Management Interface](10_web_interface.md) for the navigation, refresh behavior, configuration forms and responsive layout. HTTP dashboard refresh is independent of telemetry reporting periods. Browser map access requires Internet connectivity.
 
 ## 8. Kconfig and resource usage
 
-The following is the HTTP rollback/test profile discussed during development; verify the actual final `.config` before treating it as a release baseline.
+The following matches `prj.conf` in the last full archive; verify the generated `.config` of the current build.
 
 ```ini
 CONFIG_APP_HTTP_SERVER=y
@@ -156,7 +157,7 @@ CONFIG_HTTP_SERVER_STACK_SIZE=3072
 CONFIG_HTTP_SERVER_MAX_URL_LENGTH=256
 ```
 
-HTTP depends on application networking and selects the native server. Network contexts, connections, packet/buffer pools and poll descriptors also affect memory and concurrency. The application HTTP arrays in the inspected source total 6144 bytes: status 1024, system info 512, GNSS 512, configuration response 2048 and request 2048. This excludes native server buffers, stacks and networking pools. A reduced-resource build was observed at 105552 bytes linker RAM versus 148640 previously; the exact final profile after rollback was not measured in the available record. Avoid attributing the entire difference to HTTP.
+HTTP depends on application networking and selects the native server. Network contexts, connections, packet/buffer pools and poll descriptors also affect memory and concurrency. The updated HTTP patch allocates 16384 bytes for the seven configuration buffers and three dynamic status/info/GNSS response arrays, excluding contexts. This excludes native server buffers, stacks and networking pools. A reduced-resource build was observed at 105552 bytes linker RAM versus 148640 previously; the exact final profile after rollback was not measured in the available record. Avoid attributing the entire difference to HTTP.
 
 ## 9. Target testing and troubleshooting
 
@@ -185,16 +186,16 @@ The EVB connects to Android via USB Ethernet; PC Chrome Remote DevTools accesses
 })();
 ```
 
-Observed on 2026-12-04: 200, 204, 200, 400, 200, 404 respectively. Initial port 5003 became 5050; enabled remained false and all other fields were unchanged. UART `config show` also confirmed the earlier HTTP update to 5003. Boot logs showed successful HTTP startup, DHCP READY and periodic status/GNSS responses.
+Historical two-service HTTP build, 2026-12-04: 200, 204, 200, 400, 200, 404 respectively. TCP Server is now registered; expect GET 200 in the new build. Initial port 5003 became 5050; enabled remained false and all other fields were unchanged. UART `config show` also confirmed the earlier HTTP update to 5003. Boot logs showed successful HTTP startup, DHCP READY and periodic status/GNSS responses.
 
 A transient dashboard failure (JavaScript not started, stale uptime and missing map) recovered without further firmware changes. Root cause was not established. Cache or interrupted requests are hypotheses, not confirmed causes. For recurrence, use DevTools Console and Network (Disable cache while DevTools is open), inspect failed requests and response headers before changing firmware. Raw status uptime of 251 seconds was correct during diagnosis.
 
 ## 10. Next steps and limitations
 
-- Introduce a common configuration handler for TCP Client, TCP Server and future Telemetry/MQTT groups; verify `user_data`, request isolation and buffer lifetime before sharing buffers.
-- Share dynamic data sources with the future Telemetry Manager, but keep dashboard refresh independent of telemetry transmission interval. System information remains separate.
-- Add runtime-off compilation guards, multi-client and fragmented/aborted PUT tests, stack measurement and resource profiling.
-- HTTP is a development interface without demonstrated authentication or TLS. Do not expose it to untrusted networks or return future MQTT passwords in plain JSON without a security design.
+- Test each of the seven GET/PUT endpoints, valid partial updates, invalid values, oversized and aborted requests, concurrent requests and response lifetime.
+- Verify generated configuration and stack/RAM usage with the expanded buffers; test runtime-off build.
+- Report actual transport states through stable accessors; never infer connection from `enabled`.
+- HTTP is a development interface without demonstrated authentication or TLS. Do not expose it to untrusted networks.
 
 ## References
 
