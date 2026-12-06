@@ -8,9 +8,9 @@
         "system_interval_ms": 60000
     },
     "tcp_client": {
-        "enabled": false,
-        "host": "192.168.1.100",
-        "port": 5000,
+        "enabled": true,
+        "host": "10.134.104.208",
+        "port": 50000,
         "connect_timeout_ms": 5000,
         "reconnect_interval_ms": 10000
     },

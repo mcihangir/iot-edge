@@ -25,7 +25,8 @@
 #include "json_schema.h"
 
 
-LOG_MODULE_REGISTER(telemetry_manager, CONFIG_APP_LOG_LEVEL);
+//LOG_MODULE_REGISTER(telemetry_manager, CONFIG_APP_LOG_LEVEL);
+LOG_MODULE_REGISTER(telemetry_manager, LOG_LEVEL_ERR);
 
 #define TELEMETRY_THREAD_STACK_SIZE  2048
 #define TELEMETRY_THREAD_PRIORITY    7

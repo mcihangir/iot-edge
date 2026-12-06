@@ -2,36 +2,66 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * @file tcp_client.c
- * @brief TCP client implementation.
+ * @brief Persistent TCP client service.
  * @author Mehmet Cihangir
- * @date 2026-12-04
+ * @date 2026-12-06
  */
 
-#include <zephyr/kernel.h>
-#include <zephyr/net/socket.h>
-#include <zephyr/logging/log.h>
-#include <zephyr/sys/atomic.h>
 #include <errno.h>
+#include <string.h>
 
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/net/socket.h>
+#include <zephyr/sys/atomic.h>
+#include <zephyr/sys/fdtable.h>
+#include <zephyr/sys/util.h>
+
+#include "tcp_client.h"
 #include "config_manager.h"
 #include "network_manager.h"
-#include "tcp_client.h"
+#include "app_zbus.h"
 
 LOG_MODULE_REGISTER(tcp_client, CONFIG_APP_LOG_LEVEL);
 
-#define TCP_THREAD_STACK_SIZE  2048
+#define TCP_THREAD_STACK_SIZE  3072
 #define TCP_THREAD_PRIORITY    7
+#define TCP_POLL_TIMEOUT_MS    500
+#define TCP_SEND_TIMEOUT_MS    5000
+#define TCP_RX_BUFFER_SIZE     256
+#define TCP_MIN_SLEEP_MS       10
+
+#define TCP_POLL_ERRORS (ZSOCK_POLLERR | ZSOCK_POLLHUP | ZSOCK_POLLNVAL)
+
+/**
+ * @brief TCP session state owned by the TCP client thread.
+ */
+struct tcp_session {
+    int sock;
+    char tx_data[OUTBOUND_DATA_MAX_SIZE + 1];
+    size_t tx_len;
+    size_t tx_offset;
+    int64_t tx_deadline;
+};
 
 static atomic_t current_state = ATOMIC_INIT(TCP_CLIENT_STATE_IDLE);
 
+ZBUS_MSG_SUBSCRIBER_DEFINE_WITH_ENABLE(tcp_subscriber, false);
+ZBUS_CHAN_ADD_OBS(outbound_data_chan, tcp_subscriber, 0);
+
 /**
- * @brief Update the TCP client state.
+ * @brief Discard pending outbound messages and release Zbus buffers.
  *
- * @param state New TCP client state.
+ * @note The TCP subscriber must be disabled before flushing.
  */
-static void tcp_client_set_state(enum tcp_client_state state)
+static void client_flush(void)
 {
-    atomic_set(&current_state, state);
+    struct outbound_data_msg msg;
+    const struct zbus_channel *chan;
+
+    while (zbus_sub_wait_msg(&tcp_subscriber, &chan, &msg,
+                             K_NO_WAIT) == 0) {
+    }
 }
 
 /**
@@ -45,112 +75,404 @@ enum tcp_client_state tcp_client_get_state(void)
 }
 
 /**
- * @brief TCP client thread entry function.
+ * @brief Wait for a TCP configuration change or a timeout.
  *
- * @param p1 Unused.
- * @param p2 Unused.
- * @param p3 Unused.
+ * @param timeout Maximum waiting time or K_FOREVER.
+ *
+ * @note Without runtime configuration support, the thread sleeps for the
+ *       specified timeout instead.
+ */
+static void client_wait(k_timeout_t timeout)
+{
+#if defined(CONFIG_APP_CONFIG_RUNTIME)
+    config_wait_changed(CONFIG_TCP_CLIENT, timeout);
+#else
+    k_sleep(timeout);
+#endif
+}
+
+/**
+ * @brief Check whether the TCP session can continue.
+ *
+ * @return 0 if the session can continue, -ECANCELED on configuration change,
+ *         or -ENETDOWN if the network is not ready.
+ */
+static int client_check(void)
+{
+#if defined(CONFIG_APP_CONFIG_RUNTIME)
+    if (config_wait_changed(CONFIG_TCP_CLIENT, K_NO_WAIT)) {
+        return -ECANCELED;
+    }
+#endif
+    if (network_manager_get_state() != NETWORK_STATE_READY) {
+        return -ENETDOWN;
+    }
+
+    return 0;
+}
+
+/**
+ * @brief Create and connect a non-blocking IPv4 TCP socket.
+ *
+ * @param session TCP session context.
+ * @param config TCP client configuration.
+ *
+ * @return 0 on success, negative errno on failure.
+ *
+ * @note The caller is responsible for socket cleanup on all exit paths.
+ * @note Zephyr 4.3.0: check fix #106817 for cancellation of pending handshakes.
+ */
+static int client_connect(struct tcp_session *session,
+                          const struct tcp_client_config *config)
+{
+    struct sockaddr_in server = {
+        .sin_family = AF_INET,
+        .sin_port = htons((uint16_t)config->port),
+    };
+    if (config->port < 1 || config->port > 65535 ||
+        config->connect_timeout_ms <= 0 ||
+        zsock_inet_pton(AF_INET, config->host, &server.sin_addr) != 1) {
+        return -EINVAL;
+    }
+
+    session->sock = zsock_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (session->sock < 0) {
+        return -errno;
+    }
+    if (zsock_fcntl(session->sock, ZVFS_F_SETFL, ZVFS_O_NONBLOCK) < 0) {
+        return -errno;
+    }
+
+    int ret = client_check();
+    if (ret < 0) {
+        return ret;
+    }
+
+    int64_t deadline = k_uptime_get() + config->connect_timeout_ms;
+
+    ret = zsock_connect(session->sock, (const struct sockaddr *)&server,
+                        sizeof(server));
+    if (ret == 0) {
+        return k_uptime_get() >= deadline ? -ETIMEDOUT : client_check();
+    }
+
+    if (errno != EINPROGRESS && errno != EALREADY) {
+        return -errno;
+    }
+
+    struct zsock_pollfd fds = {
+        .fd = session->sock,
+        .events = ZSOCK_POLLOUT,
+    };
+
+    while (true) {
+        ret = client_check();
+        if (ret < 0) {
+            return ret;
+        }
+
+        int64_t remaining = deadline - k_uptime_get();
+        if (remaining <= 0) {
+            return -ETIMEDOUT;
+        }
+
+        int64_t started = k_uptime_get();
+        fds.revents = 0;
+        ret = zsock_poll(&fds, 1, (int)MIN(remaining, TCP_POLL_TIMEOUT_MS));
+        if (ret < 0 && errno != EINTR) {
+            return -errno;
+        }
+
+        if (ret > 0 && (fds.revents & (ZSOCK_POLLOUT | TCP_POLL_ERRORS))) {
+            int error = 0;
+            socklen_t len = sizeof(error);
+
+            if (zsock_getsockopt(session->sock, SOL_SOCKET, SO_ERROR,
+                                 &error, &len) < 0) {
+                return -errno;
+            }
+            if (error != 0) {
+                return error > 0 ? -error : error;
+            }
+            if (fds.revents & TCP_POLL_ERRORS) {
+                return -ENOTCONN;
+            }
+            if (k_uptime_get() >= deadline) {
+                return -ETIMEDOUT;
+            }
+            return client_check();
+        }
+
+        /* Normal poll timeout already yields the CPU. */
+        if (k_uptime_get() - started < TCP_MIN_SLEEP_MS) {
+            k_sleep(K_MSEC(TCP_MIN_SLEEP_MS));
+        }
+    }
+}
+
+/**
+ * @brief Process one TCP session cycle, including Zbus, RX and TX events.
+ *
+ * @param session TCP session context.
+ *
+ * @return 0 to continue the session, negative errno on failure or cancellation.
+ */
+static int client_process(struct tcp_session *session)
+{
+    int ret = client_check();
+    if (ret < 0) {
+        return ret;
+    }
+
+    /* Fetch one message only when the previous frame is complete. */
+    if (session->tx_len == 0) {
+        struct outbound_data_msg msg;
+        const struct zbus_channel *chan;
+
+        ret = zbus_sub_wait_msg(&tcp_subscriber, &chan, &msg,
+                                K_NO_WAIT);
+        if (ret == 0) {
+            if (msg.len > 0 && msg.len <= sizeof(msg.payload)) {
+                memcpy(session->tx_data, msg.payload, msg.len);
+                session->tx_data[msg.len] = '\n';
+                session->tx_len = msg.len + 1U;
+                session->tx_offset = 0;
+                session->tx_deadline = k_uptime_get() + TCP_SEND_TIMEOUT_MS;
+            } else {
+                LOG_WRN("Invalid outbound message length");
+            }
+        } else if (ret != -ENOMSG) {
+            return ret;
+        }
+    }
+
+    struct zsock_pollfd fds = {
+        .fd = session->sock,
+        .events = ZSOCK_POLLIN,
+    };
+    int timeout = TCP_POLL_TIMEOUT_MS;
+
+    if (session->tx_len != 0) {
+        fds.events |= ZSOCK_POLLOUT;
+        int64_t remaining = session->tx_deadline - k_uptime_get();
+        if (remaining <= 0) {
+            return -ETIMEDOUT;
+        }
+        timeout = (int)MIN(remaining, TCP_POLL_TIMEOUT_MS);
+    }
+
+    ret = zsock_poll(&fds, 1, timeout);
+    if (ret < 0 && errno != EINTR) {
+        return -errno;
+    }
+
+    short events = ret > 0 ? fds.revents : 0;
+
+    ret = client_check();
+    if (ret < 0) {
+        return ret;
+    }
+
+    if (session->tx_len != 0 && k_uptime_get() >= session->tx_deadline) {
+        return -ETIMEDOUT;
+    }
+
+    if (events & TCP_POLL_ERRORS) {
+        int error = 0;
+        socklen_t len = sizeof(error);
+
+        if (zsock_getsockopt(session->sock, SOL_SOCKET, SO_ERROR,
+                             &error, &len) == 0 && error != 0) {
+            return error > 0 ? -error : error;
+        }
+
+        return -ENOTCONN;
+    }
+
+    if (events & ZSOCK_POLLIN) {
+        char buffer[TCP_RX_BUFFER_SIZE];
+        ssize_t received = zsock_recv(session->sock, buffer, sizeof(buffer),
+                                      ZSOCK_MSG_DONTWAIT);
+        if (received == 0) {
+            return -ENOTCONN;
+        }
+        if (received < 0) {
+            int error = errno;
+            if (error != EAGAIN && error != EWOULDBLOCK && error != EINTR) {
+                return -error;
+            }
+        }
+        /* TODO: Feed received bytes to the inbound stream parser. */
+    }
+
+    if ((events & ZSOCK_POLLOUT) && session->tx_len != 0) {
+        ssize_t sent = zsock_send(session->sock,
+                                  session->tx_data + session->tx_offset,
+                                  session->tx_len - session->tx_offset,
+                                  ZSOCK_MSG_DONTWAIT);
+        if (sent < 0) {
+            int error = errno;
+            /* ENOBUFS can be temporary in Zephyr's native TCP stack. */
+            return (error == EAGAIN || error == EWOULDBLOCK ||
+                    error == EINTR || error == ENOBUFS) ? 0 : -error;
+        }
+        if (sent == 0) {
+            return -ENOTCONN;
+        }
+        session->tx_offset += (size_t)sent;
+        if (session->tx_offset == session->tx_len) {
+            LOG_DBG("TCP queued: %u bytes", (unsigned int)session->tx_len);
+            session->tx_len = 0;
+        }
+    }
+
+    return 0;
+}
+
+/**
+ * @brief Disable the TCP subscriber and release session resources.
+ *
+ * @param session TCP session context.
+ */
+static void client_disconnect(struct tcp_session *session)
+{
+    /* Disable first, then release pending Zbus buffers. */
+    int ret = zbus_obs_set_enable(&tcp_subscriber, false);
+    if (ret < 0) {
+        LOG_WRN("TCP subscriber disable failed: %d", ret);
+    }
+
+    client_flush();
+    session->tx_len = 0;
+
+    /* Serialize with a publication that may already be in progress.
+     * Never hold the channel during socket operations.
+     */
+    ret = zbus_chan_claim(&outbound_data_chan, K_MSEC(TCP_POLL_TIMEOUT_MS));
+    if (ret == 0) {
+        client_flush();
+        zbus_chan_finish(&outbound_data_chan);
+    } else {
+        LOG_WRN("TCP subscriber cleanup deferred: %d", ret);
+    }
+
+    if (session->sock >= 0) {
+        if (zsock_close(session->sock) < 0) {
+            LOG_WRN("TCP close failed: %d", errno);
+        }
+        session->sock = -1;
+    }
+}
+
+/**
+ * @brief Manage the TCP client connection, data transfer and reconnection.
+ *
+ * @param p1 Unused thread argument.
+ * @param p2 Unused thread argument.
+ * @param p3 Unused thread argument.
  */
 static void tcp_client_thread(void *p1, void *p2, void *p3)
 {
-    int ret;
-    int sock;
-    struct sockaddr_in server_addr = {0};
     struct tcp_client_config config;
+    int ret;
 
     ARG_UNUSED(p1);
     ARG_UNUSED(p2);
     ARG_UNUSED(p3);
 
-    /* Read TCP client configuration */
-    ret = config_get(CONFIG_TCP_CLIENT, &config, sizeof(config));
+    LOG_INF("TCP client started");
 
-    if (ret < 0) {
-        tcp_client_set_state(TCP_CLIENT_STATE_ERROR);
-        LOG_ERR("TCP client configuration read failed: %d", ret);
-        return;
+    while (true) {
+        struct tcp_session session = { .sock = -1 };
+
+        /* Pace even repeated configuration or network changes. */
+        k_sleep(K_MSEC(TCP_MIN_SLEEP_MS));
+
+#if defined(CONFIG_APP_CONFIG_RUNTIME)
+        /* Clear stale event BEFORE reading the configuration snapshot. */
+        config_wait_changed(CONFIG_TCP_CLIENT, K_NO_WAIT);
+#endif
+        ret = config_get(CONFIG_TCP_CLIENT, &config, sizeof(config));
+        if (ret < 0) {
+            atomic_set(&current_state, TCP_CLIENT_STATE_ERROR);
+            LOG_ERR("TCP configuration read failed: %d", ret);
+            client_wait(K_SECONDS(1));
+            continue;
+        }
+
+        if (!config.enabled) {
+            atomic_set(&current_state, TCP_CLIENT_STATE_IDLE);
+            LOG_INF("TCP client disabled");
+            client_wait(K_FOREVER);
+            continue;
+        }
+
+        atomic_set(&current_state, TCP_CLIENT_STATE_WAITING_NETWORK);
+        ret = network_manager_wait_ready(K_MSEC(TCP_POLL_TIMEOUT_MS));
+        if (ret != 0 || client_check() < 0) {
+            continue;
+        }
+
+        atomic_set(&current_state, TCP_CLIENT_STATE_CONNECTING);
+        LOG_INF("Connecting to %s:%d", config.host, (int)config.port);
+
+        ret = client_connect(&session, &config);
+
+        if (ret == 0) {
+            /* Flush and enable under the channel lock so a publication
+             * from the previous session cannot race with activation.
+             */
+            ret = zbus_chan_claim(&outbound_data_chan,
+                                  K_MSEC(TCP_POLL_TIMEOUT_MS));
+            if (ret == 0) {
+                client_flush();
+                ret = zbus_obs_set_enable(&tcp_subscriber, true);
+                zbus_chan_finish(&outbound_data_chan);
+            }
+        }
+
+        if (ret == 0) {
+            atomic_set(&current_state, TCP_CLIENT_STATE_CONNECTED);
+            LOG_INF("TCP connected");
+
+            /* Active session, analogous to MQTT's inner loop. */
+            while (ret == 0) {
+                int64_t started = k_uptime_get();
+
+                ret = client_process(&session);
+
+                /* Pace only fast cycles (RX flood, writable socket, EINTR). */
+                if (ret == 0 &&
+                    k_uptime_get() - started < TCP_MIN_SLEEP_MS) {
+                    k_sleep(K_MSEC(TCP_MIN_SLEEP_MS));
+                }
+            }
+
+            atomic_set(&current_state, TCP_CLIENT_STATE_DISCONNECTED);
+        } else {
+            atomic_set(&current_state, TCP_CLIENT_STATE_ERROR);
+        }
+
+        /* One cleanup path for every socket, including failed prepare. */
+        client_disconnect(&session);
+
+        if (ret == -ECANCELED) {
+            LOG_INF("TCP configuration changed");
+            continue;
+        }
+        if (ret == -ENETDOWN) {
+            atomic_set(&current_state, TCP_CLIENT_STATE_WAITING_NETWORK);
+            LOG_INF("TCP network unavailable");
+            continue;
+        }
+
+        LOG_WRN("TCP ended: %d; retry in %d ms", ret,
+                (int)config.reconnect_interval_ms);
+        client_wait(K_MSEC(config.reconnect_interval_ms > 0 ?
+                           config.reconnect_interval_ms : 1000));
     }
-
-    if (!config.enabled) {
-        tcp_client_set_state(TCP_CLIENT_STATE_IDLE);
-        LOG_INF("TCP client disabled");
-        return;
-    }
-
-    /* Wait for network connectivity */
-    tcp_client_set_state(TCP_CLIENT_STATE_WAITING_NETWORK);
-
-    LOG_INF("Waiting for network...");
-
-    ret = network_manager_wait_ready(K_FOREVER);
-
-    if (ret != 0) {
-        tcp_client_set_state(TCP_CLIENT_STATE_ERROR);
-        LOG_ERR("Network wait failed: %d", ret);
-        return;
-    }
-
-    LOG_INF("Network is ready");
-
-    /* Create an IPv4 TCP socket */
-    sock = zsock_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-
-    if (sock < 0) {
-        tcp_client_set_state(TCP_CLIENT_STATE_ERROR);
-        LOG_ERR("Socket creation failed: %d", errno);
-        return;
-    }
-
-    LOG_DBG("Socket created: %d", sock);
-
-    /* Configure remote server address */
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons((uint16_t)config.port);
-
-    ret = zsock_inet_pton(AF_INET, config.host, &server_addr.sin_addr);
-
-    if (ret != 1) {
-        LOG_ERR("Invalid server IP address");
-        zsock_close(sock);
-        tcp_client_set_state(TCP_CLIENT_STATE_ERROR);
-        return;
-    }
-
-    LOG_DBG("Server address configured");
-
-    /* Establish TCP connection */
-    tcp_client_set_state(TCP_CLIENT_STATE_CONNECTING);
-
-    LOG_INF("Connecting to %s:%d...", config.host, (int)config.port);
-
-    ret = zsock_connect(sock, (struct sockaddr *)&server_addr, sizeof(server_addr));
-
-    if (ret < 0) {
-        LOG_ERR("Connection failed: %d", errno);
-        zsock_close(sock);
-        tcp_client_set_state(TCP_CLIENT_STATE_ERROR);
-        return;
-    }
-
-    tcp_client_set_state(TCP_CLIENT_STATE_CONNECTED);
-
-    LOG_INF("Connected to server");
-
-    /* Release socket resources */
-    ret = zsock_close(sock);
-
-    if (ret < 0) {
-        LOG_ERR("Socket close failed: %d", errno);
-        tcp_client_set_state(TCP_CLIENT_STATE_ERROR);
-        return;
-    }
-
-    tcp_client_set_state(TCP_CLIENT_STATE_DISCONNECTED);
-
-    LOG_DBG("Socket closed");
 }
 
-/* Statically defined TCP client thread */
 K_THREAD_DEFINE(tcp_client_tid,
                 TCP_THREAD_STACK_SIZE,
                 tcp_client_thread,
@@ -160,9 +482,7 @@ K_THREAD_DEFINE(tcp_client_tid,
                 SYS_FOREVER_MS);
 
 /**
- * @brief Initialize the TCP client module.
- *
- * @details Start the statically defined TCP client thread.
+ * @brief Start the TCP client thread.
  */
 void tcp_client_init(void)
 {

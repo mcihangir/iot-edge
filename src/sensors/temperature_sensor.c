@@ -19,7 +19,9 @@
 
 #include "temperature_sensor.h"
 
-LOG_MODULE_REGISTER(temperature_sensor, CONFIG_APP_LOG_LEVEL);
+//LOG_MODULE_REGISTER(temperature_sensor, CONFIG_APP_LOG_LEVEL);
+LOG_MODULE_REGISTER(temperature_sensor, LOG_LEVEL_ERR);
+
 
 #define TEMP_NODE              DT_ALIAS(app_temp)
 
