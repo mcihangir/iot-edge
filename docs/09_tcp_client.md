@@ -42,7 +42,7 @@ CONFIG_ZBUS_MSG_SUBSCRIBER_NET_BUF_POOL_SIZE=16
 CONFIG_ZBUS_MSG_SUBSCRIBER_NET_BUF_STATIC_DATA_SIZE=272
 ```
 
-Agreed TCP settings (add or verify in `prj.conf`; not present explicitly in the archived configuration):
+TCP settings explicitly present in the 6 December archived `prj.conf`:
 
 ```ini
 CONFIG_NET_TCP_INIT_RETRANSMISSION_TIMEOUT=100

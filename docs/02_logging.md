@@ -112,6 +112,8 @@ For a module spanning multiple C files, use `LOG_MODULE_REGISTER()` in exactly o
 | `src/services/mqtt/mqtt_client.c` | `mqtt_client` |
 | `src/telemetry/telemetry_manager.c` | `telemetry_manager` |
 
+In the 6 December source, both `telemetry_manager` and `temperature_sensor` register `LOG_LEVEL_ERR` explicitly instead of `CONFIG_APP_LOG_LEVEL`. Their INFO and DEBUG messages are suppressed; this does not disable sampling, telemetry publication or transport operation.
+
 ## 6. Deferred logging
 
 ![Deferred logging flow](assets/logging/02_deferred_logging.svg)

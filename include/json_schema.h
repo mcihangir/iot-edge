@@ -4,13 +4,12 @@
  * @file json_schema.h
  * @brief Centralized JSON schemas and generic serialization interface.
  * @author Mehmet Cihangir
- * @date 2026-12-05
+ * @date 2026-12-06
  */
 
 #ifndef JSON_SCHEMA_H
 #define JSON_SCHEMA_H
 
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -26,79 +25,6 @@
 struct json_schema {
     const struct json_obj_descr *fields; /**< Descriptor array. */
     size_t field_count;                  /**< Number of descriptors. */
-};
-
-/* ============================================================
- * Data Structures
- * ============================================================ */
-
-/**
- * @brief GNSS data model for JSON serialization.
- */
-struct data_gnss {
-    const char *type;       /**< Message type. */
-    int32_t latitude_e6;    /**< Latitude in microdegrees. */
-    int32_t longitude_e6;   /**< Longitude in microdegrees. */
-    int32_t altitude_mm;    /**< Altitude in millimeters. */
-    uint32_t speed_mm_s;    /**< Speed in millimeters per second. */
-    uint32_t satellites;   /**< Number of satellites. */
-    bool fix;              /**< GNSS fix validity. */
-    bool simulated;        /**< Simulated data indicator. */
-};
-
-/**
- * @brief Sensor data model for JSON serialization.
- */
-struct data_sensors {
-    const char *type;       /**< Message type. */
-    int32_t temperature_mc; /**< Temperature in millidegrees Celsius. */
-};
-
-/**
- * @brief Digital I/O data model for JSON serialization.
- */
-struct data_io {
-    const char *type; /**< Message type. */
-    uint32_t state;   /**< Digital I/O state bitmap. */
-};
-
-/**
- * @brief System data model for JSON serialization.
- */
-struct data_system {
-    const char *type;        /**< Message type. */
-    uint64_t uptime_sec;     /**< System uptime in seconds. */
-    const char *app_version; /**< Application version. */
-    int32_t network_state;   /**< Network connectivity state. */
-    int32_t tcp_state;       /**< TCP client state. */
-};
-
-/**
- * @brief Service status data model.
- */
-struct data_services {
-    const char *http_server;        /**< HTTP server status. */
-    const char *network_manager;    /**< Network manager status. */
-    const char *temperature_sensor; /**< Temperature sensor status. */
-    const char *gnss;               /**< GNSS status. */
-    const char *tcp_client;         /**< TCP client status. */
-    const char *tcp_server;         /**< TCP server status. */
-    const char *udp;                /**< UDP service status. */
-    const char *mqtt_client;        /**< MQTT client status. */
-    const char *http_client;        /**< HTTP client status. */
-    const char *ftp_client;         /**< FTP client status. */
-};
-
-/**
- * @brief Device status data model for JSON serialization.
- */
-struct data_status {
-    const char *network;           /**< Network status. */
-    uint32_t uptime;               /**< System uptime in seconds. */
-    int32_t temperature_mc;        /**< Temperature in millidegrees Celsius. */
-    bool temperature_valid;        /**< Temperature measurement validity. */
-    const char *ip_address;        /**< Device IPv4 address. */
-    struct data_services services; /**< Service status information. */
 };
 
 /* ============================================================

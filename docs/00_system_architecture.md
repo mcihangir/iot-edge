@@ -1,12 +1,12 @@
 # IoT Edge — System Architecture
 
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
-**Revision:** 0.4 — Implementation baseline and roadmap  
-**Date:** 2026-12-05
+**Revision:** 0.6 — Persistent configuration  
+**Date:** 2026-12-07
 
 ## 1. Purpose and scope
 
-IoT-Edge is a modular embedded connectivity platform and a practical Zephyr learning project. It acquires device data, publishes telemetry and exposes a local web configuration interface. The current baseline is Ethernet/IPv4, a RAM configuration manager, HTTP server and MQTT client. Keep hardware acquisition, data representation, configuration and transport independent. See [documentation index](README.md) for source provenance and test scope.
+IoT-Edge is a modular embedded connectivity platform and a practical Zephyr learning project. It acquires device data, publishes telemetry and exposes a local web configuration interface. The current baseline is Ethernet/IPv4, a persistent configuration manager (RAM snapshots and Settings/NVS), HTTP server, MQTT client and persistent TCP client. Keep hardware acquisition, data representation, configuration and transport independent. See [documentation index](README.md) for source provenance and test scope.
 
 ## 2. Current architecture
 
@@ -16,26 +16,30 @@ flowchart TD
   SHELL[UART shell] <--> CFG[Configuration Manager]
   HTTP <--> CFG
   DEFAULT[Embedded default JSON] --> CFG
+  CFG <--> STORAGE[Settings / NVS]
   CFG -->|snapshot / events| TM[Telemetry Manager]
   CFG -->|snapshot / events| MQTT[MQTT Client]
-  CFG -->|startup snapshot| TCP[TCP Client prototype]
+  CFG -->|snapshot / events| TCP[TCP Client]
   GNSS[Simulated GNSS] --> TM
   SENSOR[Temperature provider] --> TM
   IO[GPIO / I/O provider] --> TM
   SYS[System and service states] --> TM
-  TM --> JSON[Central JSON Schema]
+  MODEL[Shared data_types.h] -. types .-> TM
+  MODEL -. types .-> HTTP
+  MODEL -. types .-> JSON[Central JSON Schema]
+  TM --> JSON
   HTTP --> JSON
   CFG --> JSON
   JSON -->|encoded telemetry via producer| BUS[outbound_data_chan]
   BUS --> MQTT
-  BUS -. planned .-> TCP
+  BUS --> TCP
   MQTT --> NET[Zephyr sockets / Network Manager]
   HTTP --> NET
   TCP --> NET
   NET --> ETH[Ethernet / DHCP / DNS]
 ```
 
-The JSON module is a synchronous codec, not a thread or a publisher; the Telemetry Manager owns publication. MQTT owns the broker session. HTTP reads providers directly for its dashboard responses. It does not consume the telemetry queue. The TCP prototype currently opens and closes one connection; it is not a telemetry consumer yet.
+The JSON module is a synchronous codec, not a thread or a publisher; the Telemetry Manager owns publication. MQTT owns the broker session. HTTP reads providers directly for its dashboard responses. It does not consume the telemetry queue. TCP also owns its persistent socket and independently consumes encoded telemetry. Shared models in `data_types.h` are C declarations, not a global data store; both Telemetry and HTTP use the same GNSS model and central descriptor.
 
 ## 3. Design principles
 
@@ -51,20 +55,20 @@ The JSON module is a synchronous codec, not a thread or a publisher; the Telemet
 |---|---|---|
 | Network Manager | Default Ethernet interface, DHCP, readiness events | Multiple interfaces, recovery policies |
 | Device providers | GPIO, PWM, UART, MCU temperature, simulated GNSS, I/O, system info | Physical GNSS, more sensors, DMA |
-| Configuration Manager | Embedded defaults, validated RAM snapshots, field/JSON updates, events | Persistence, complete integration tests |
-| JSON Schema | Shared native descriptors and generic encode/decode | Boundary and schema compatibility tests |
+| Configuration Manager | Embedded defaults, validated RAM snapshots, field/JSON updates, events, per-service persistence | Remaining persistence acceptance; factory reset deferred |
+| JSON Schema | Single shared application models, native descriptors and generic encode/decode | Boundary and schema compatibility tests |
 | Telemetry Manager | Four independent reporting periods; Zbus publication | Runtime scheduling stress tests |
 | MQTT Client | DNS, connect, subscribe, poll, keepalive, QoS 0 publish, reconnect | Active-session config changes, real state reporting |
-| TCP Client | One IPv4 connect/close attempt | Next: persistent connection and Zbus transport |
+| TCP Client | Persistent IPv4 session, reconnect, Zbus subscriber and newline framing | Target regression and receive parser |
 | HTTP Server | Embedded UI, status, GNSS, system info, seven config endpoints | Concurrency/security/resource tests |
 | TCP Server / UDP / HTTP Client / FTP Client | Configuration contract only | Implement transport services |
-| Command Manager / NVS / SMF / cellular | Planned | Not yet implemented |
+| Command Manager / SMF / cellular | Planned | Not yet implemented |
 
 ## 5. Configuration and IPC
 
-`config_init()` parses embedded defaults into `app_config`. Runtime updates operate on validated RAM snapshots under a mutex. Service-specific change bits wake consumers; events coalesce and are not a multi-consumer broadcast. Telemetry and MQTT already use the events in different lifecycle phases. The current TCP prototype reads configuration only at startup. Reboot restores embedded defaults. See [Configuration Manager](03_configuration_manager.md) and [JSON Schema](08_json_schema.md).
+`config_init()` parses embedded defaults into `app_config`. Runtime updates operate on validated RAM snapshots under a mutex. Service-specific change bits wake consumers; events coalesce and are not a multi-consumer broadcast. Telemetry and MQTT already use the events in different lifecycle phases. TCP reads fresh configuration before each connection and checks configuration events during connection and active session. Reboot loads embedded defaults and overlays available valid service JSON records from Settings/NVS. Changed updates are saved before the RAM commit. See [Persistent Configuration](11_persistent_configuration.md). See [Configuration Manager](03_configuration_manager.md) and [JSON Schema](08_json_schema.md).
 
-The outbound Zbus channel carries bounded encoded JSON messages. Message Subscribers receive queued copies, unlike ordinary subscribers that read the latest channel value. MQTT enables reception only when its session is ready and discards queued data on disconnect. No offline queue or guaranteed delivery is provided. See [Telemetry Manager](06_telemetry_manager.md) and [MQTT service](07_mqtt_service.md).
+The outbound Zbus channel carries bounded encoded JSON messages. Message Subscribers receive queued copies, unlike ordinary subscribers that read the latest channel value. MQTT and TCP enable their respective subscribers only when their sessions are ready and discard queued data on disconnect. No offline queue or guaranteed delivery is provided. See [Telemetry Manager](06_telemetry_manager.md) and [MQTT service](07_mqtt_service.md).
 
 ## 6. Startup and execution
 
@@ -76,7 +80,7 @@ The outbound Zbus channel carries bounded encoded JSON messages. Message Subscri
 | Network management callbacks | Track default interface readiness |
 | Telemetry thread | Deadline-driven report generation |
 | MQTT thread | Own MQTT session and subscriber queue |
-| TCP prototype thread | One-shot connection demonstration |
+| TCP thread | Persistent socket lifecycle and independent subscriber queue |
 | Zephyr HTTP server | Static resources and API callbacks |
 | Peripheral threads / interrupts | Sampling, hardware events and output control |
 
@@ -89,10 +93,15 @@ iot-edge/
   boards/
   config/default_config.json
   include/
+    data_types.h
+    config_types.h
+    json_schema.h
   src/
     main.c
     json_schema.c
     config_manager/config_manager.c
+    config_manager/config_storage.c
+    config_manager/config_storage.h
     ipc/app_zbus.c
     network/network_manager.c
     peripherals/
@@ -119,8 +128,8 @@ The embedded browser assets are generated into gzip include files at build time.
 | 1 | Ethernet, logging, configuration, JSON, shell | Implemented |
 | 2 | HTTP dashboard and runtime API | Implemented; latest build reported working |
 | 3 | Telemetry scheduling, Zbus and MQTT | Target publication demonstrated |
-| 4 | TCP Client persistent connection | **Next session** — design only |
-| 5 | Zephyr Settings / NVS | Proposed after TCP Client |
+| 4 | TCP Client persistent connection | Implemented in source; target regression pending |
+| 5 | Zephyr Settings / NVS | Implemented; host simulation, target build, Shell save and reset/restore passed; power-cycle / Web checks pending |
 | 6 | Service state reporting | Planned |
 | 7 | TCP Server / UDP / HTTP Client / FTP Client | Configuration ready, transport pending |
 | 8 | Command Manager | Deferred by project decision |
@@ -128,7 +137,7 @@ The embedded browser assets are generated into gzip include files at build time.
 | 10 | Cellular PPP / USB Host / multiple interfaces | Planned |
 | 11 | Security, watchdog, diagnostics, FOTA | Planned |
 
-See [TCP Client](09_tcp_client.md) for the agreed next-session design. The ordering after TCP and storage is provisional, not a committed schedule.
+See [TCP Client](09_tcp_client.md) for the implemented lifecycle and [JSON Schema](08_json_schema.md) for the shared model refactoring. The next development topic is Service State Reporting (start with MQTT lifecycle status). Finish outstanding persistence acceptance checks separately. Factory reset is deferred by project decision.
 
 ## 9. Target architecture and historical illustrations
 
@@ -144,4 +153,4 @@ Other original diagrams (startup, threads, configuration lifecycle, IPC and old 
 
 ## 10. Security and verification
 
-HTTP and device-side MQTT are development interfaces without demonstrated authentication or TLS. Do not expose them to untrusted networks. No persistent secrets, update mechanism, guaranteed delivery or production readiness is claimed. Recheck HTTP concurrent requests, event wake-up behavior, all-service configuration updates, buffer exhaustion, stack high-water marks and network interruption before expanding the system.
+HTTP and device-side MQTT are development interfaces without demonstrated authentication or TLS. Do not expose them to untrusted networks. No secure persistent secret storage, update mechanism, guaranteed delivery or production readiness is claimed. Recheck HTTP concurrent requests, event wake-up behavior, all-service configuration updates, buffer exhaustion, stack high-water marks and network interruption before expanding the system.

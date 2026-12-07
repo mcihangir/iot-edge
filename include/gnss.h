@@ -4,29 +4,20 @@
  * @file gnss.h
  * @brief GNSS positioning information interface.
  * @author Mehmet Cihangir
- * @date 2026-11-30
+ * @date 2026-12-06
  */
 
 #ifndef GNSS_H
 #define GNSS_H
 
-#include <stdint.h>
-#include <stdbool.h>
-
-struct gnss_data {
-    int32_t latitude_e6;
-    int32_t longitude_e6;
-    int32_t altitude_mm;
-    uint32_t speed_mm_s;
-    uint8_t satellites;
-    bool fix;
-    bool simulated;
-};
+#include "data_types.h"
 
 /**
  * @brief Get current GNSS positioning information.
  *
- * @param[out] data Pointer to the destination GNSS data structure.
+ * The caller-owned message type field is left unchanged.
+ *
+ * @param[out] data Pointer to the destination GNSS data structure. Only positioning fields are written.
  *
  * @return 0 on success, negative error code on failure.
  */

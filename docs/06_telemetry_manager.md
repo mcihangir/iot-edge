@@ -1,7 +1,7 @@
 # 06 — Telemetry Manager
 
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
-**Updated:** 2026-12-05  
+**Updated:** 2026-12-06  
 **Status:** Periodic telemetry and end-to-end MQTT publication demonstrated on target.
 
 ## 1. Purpose and architecture
@@ -12,7 +12,7 @@ The Telemetry Manager is the producer of application-level telemetry. It determi
 
 The reporting schedule and the acquisition schedule are independent. For example, the temperature driver may refresh its cached measurement every 20 seconds while the Telemetry Manager reports that measurement at a separately configured interval. GNSS is currently simulated, rather than acquired from a physical GNSS receiver. The I/O and system providers expose their current state on demand.
 
-The MQTT service consumes already encoded messages; it has no dependency on the GNSS or temperature implementation or on the telemetry reporting intervals. A future TCP service can consume the same channel independently.
+The MQTT service consumes already encoded messages; it has no dependency on the GNSS or temperature implementation or on the telemetry reporting intervals. The implemented TCP Client consumes the same channel independently.
 
 ## 2. Source organization
 
@@ -20,6 +20,7 @@ The MQTT service consumes already encoded messages; it has no dependency on the 
 include/telemetry_manager.h
 include/app_zbus.h
 include/config_types.h
+include/data_types.h
 include/json_schema.h
 src/json_schema.c
 src/telemetry/telemetry_manager.c
@@ -96,6 +97,25 @@ For the test intervals, twelve reports are due over the first complete minute (6
 
 ## 6. JSON message contract
 
+The shared models in `data_types.h` are used directly by the descriptors in `json_schema.c`. There is no separate GNSS conversion structure. For example, `telemetry_build_json()` uses:
+
+```c
+case TELEMETRY_GNSS: {
+    struct gnss_data data = {
+        .type = telemetry_names[TELEMETRY_GNSS]
+    };
+
+    ret = gnss_get_data(&data);
+    if (ret < 0) {
+        return ret;
+    }
+
+    return json_encode(&schema_gnss, &data, buffer, size);
+}
+```
+
+The GNSS getter leaves `type` unchanged. Sensors and I/O populate the relevant fields of `sensors_data` and `io_data`; `system_data` combines runtime state with version information. All four payloads keep their existing JSON contract. See [Central JSON Schema](08_json_schema.md).
+
 The `type` field identifies the report group. Fixed-point integers avoid unnecessary floating-point formatting and make units explicit.
 
 | Type | Fields and units |
@@ -152,9 +172,9 @@ ZBUS_CHAN_DEFINE(outbound_data_chan,
 
 The Telemetry Manager publishes the encoded message through `zbus_chan_pub()`. The inspected implementation uses `K_NO_WAIT`; a failed publication is logged rather than retried in the scheduler. A normal Zbus channel holds the latest value. A Message Subscriber receives an independent queued copy of each successful publication, allowing it to consume consecutive reports. Queues and the shared Zbus buffer pool are finite.
 
-`LOG_INF("Telemetry published: %s", msg.payload)` is a separate UART log. It does not transmit data to the MQTT broker and does not establish network delivery.
+`LOG_INF("Telemetry published: %s", msg.payload)` is a separate UART log. The current telemetry module registers `LOG_LEVEL_ERR`, so this informational message is suppressed unless the log level is changed. Logging does not transmit data to a remote server or establish delivery.
 
-See [07 — MQTT Client Service](07_mqtt_service.md) for subscriber registration and transport behavior.
+See [07 — MQTT Client Service](07_mqtt_service.md) and [09 — TCP Client Service](09_tcp_client.md) for subscriber registration and transport behavior.
 
 ## 8. Verification
 
@@ -182,7 +202,7 @@ Confirm that only the selected report changes cadence, that a disabled group no 
 
 ## 10. Documentation scope
 
-The latest full archive contains the scheduler, native JSON codec and Zbus message definition. The later configuration and HTTP patches extend the surrounding API, not the telemetry message contract. The 5 December log demonstrates periodic reports; live update and queue exhaustion tests remain open. See [JSON Schema](08_json_schema.md).
+The 6 December archive and shared-data refactoring patches preserve the scheduler and Zbus message contract. Host tests exercise all four telemetry models; native Zephyr encoding and the post-refactoring target build remain to be verified. The 5 December log demonstrates earlier periodic reports; live update and queue exhaustion tests remain open. See [JSON Schema](08_json_schema.md).
 
 ## References
 

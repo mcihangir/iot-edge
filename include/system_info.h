@@ -4,25 +4,13 @@
  * @file system_info.h
  * @brief Read-only system information interface.
  * @author Mehmet Cihangir
- * @date 2026-11-30
+ * @date 2026-12-06
  */
 
 #ifndef SYSTEM_INFO_H
 #define SYSTEM_INFO_H
 
-#include <stdint.h>
-
-struct system_info {
-    const char *device_name;
-    const char *board;
-    const char *mcu;
-    const char *architecture;
-    const char *os;
-    const char *os_version;
-    const char *app_version;
-    uint32_t flash_kb;
-    uint32_t ram_kb;
-};
+#include "data_types.h"
 
 /**
  * @brief Get read-only system information.

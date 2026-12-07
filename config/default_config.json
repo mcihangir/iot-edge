@@ -22,7 +22,7 @@
     },
     "udp": {
         "enabled": false,
-        "host": "192.168.1.100",
+        "host": "10.134.104.208",
         "port": 5001,
         "local_port": 0
     },
@@ -43,7 +43,7 @@
     },
     "ftp_client": {
         "enabled": false,
-        "host": "192.168.1.100",
+        "host": "10.134.104.208",
         "port": 21,
         "username": "anonymous",
         "passive_mode": true,

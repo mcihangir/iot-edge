@@ -20,6 +20,10 @@
 #include "config_manager.h"
 #include "json_schema.h"
 
+#if defined(CONFIG_APP_CONFIG_PERSISTENT)
+#include "config_storage.h"
+#endif
+
 LOG_MODULE_REGISTER(config_manager, LOG_LEVEL_INF);
 
 /* Embedded default configuration */
@@ -32,6 +36,14 @@ static const char default_config_json[] = {
 static struct app_config runtime_config;
 
 K_MUTEX_DEFINE(config_mutex);
+
+#if defined(CONFIG_APP_CONFIG_PERSISTENT)
+/* Shared service JSON buffer, protected by config_mutex. */
+#define CONFIG_STORAGE_JSON_SIZE 3072
+static char storage_json[CONFIG_STORAGE_JSON_SIZE];
+
+static void config_load_persistent(void);
+#endif
 
 /**
  * @brief Internal configuration service descriptor.
@@ -288,11 +300,11 @@ static int config_validate(enum config_id id, const void *data)
 }
 
 /**
- * @brief Initialize configuration from embedded default JSON.
+ * @brief Load and validate embedded default configuration.
  *
  * @return 0 on success, negative errno on failure.
  */
-int config_init(void)
+static int config_load_defaults(void)
 {
     char json[sizeof(default_config_json)];
     int64_t result;
@@ -312,7 +324,7 @@ int config_init(void)
         return (int)result;
     }
 
-    if (result != BIT64_MASK(schema_config_app.field_count)) {
+    if ((uint64_t)result != BIT64_MASK(schema_config_app.field_count)) {
         LOG_ERR("Incomplete default configuration");
         return -EINVAL;
     }
@@ -336,9 +348,25 @@ int config_init(void)
         }
     }
 
-    LOG_INF("Configuration initialized");
-
     return 0;
+}
+
+/** @brief Initialize defaults and overlay available persistent records. */
+int config_init(void)
+{
+    int ret;
+
+    k_mutex_lock(&config_mutex, K_FOREVER);
+    ret = config_load_defaults();
+    if (ret == 0) {
+#if defined(CONFIG_APP_CONFIG_PERSISTENT)
+        config_load_persistent();
+#endif
+        LOG_INF("Configuration initialized");
+    }
+    k_mutex_unlock(&config_mutex);
+
+    return ret;
 }
 
 /**
@@ -416,6 +444,69 @@ static const struct config_service *config_find_by_name(const char *name)
     return NULL;
 }
 
+/** @brief Merge JSON into a temporary service configuration. */
+static int config_decode_update(const struct config_service *descr, const void *current, char *json, size_t length, union config_buffer *temporary)
+{
+    int64_t result;
+
+    if (descr->size > sizeof(*temporary)) {
+        return -EOVERFLOW;
+    }
+
+    memcpy(temporary, current, descr->size);
+    result = json_decode(descr->schema, json, length, temporary);
+    if (result < 0) {
+        return (int)result;
+    }
+
+    return result == 0 ? -EINVAL : 0;
+}
+
+#if defined(CONFIG_APP_CONFIG_PERSISTENT)
+/** @brief Restore one service without saving or publishing an event. */
+static int config_restore(const char *service, char *json, size_t length)
+{
+    const struct config_service *descr = config_find_by_name(service);
+    union config_buffer temporary;
+    void *data;
+    int ret;
+
+    if (descr == NULL) {
+        return -ENOENT;
+    }
+
+    data = (uint8_t *)&runtime_config + descr->offset;
+    ret = config_decode_update(descr, data, json, length, &temporary);
+    if (ret < 0) {
+        return ret;
+    }
+
+    ret = config_validate(descr->id, &temporary);
+    if (ret < 0) {
+        return ret;
+    }
+
+    memcpy(data, &temporary, descr->size);
+    return 0;
+}
+
+/** @brief Initialize storage and restore records over validated defaults. */
+static void config_load_persistent(void)
+{
+    int ret = config_storage_init();
+
+    if (ret != 0) {
+        LOG_ERR("Persistent configuration unavailable: %d", ret);
+        return;
+    }
+
+    ret = config_storage_load(storage_json, sizeof(storage_json), config_restore);
+    if (ret != 0) {
+        LOG_WRN("Persistent configuration load incomplete: %d", ret);
+    }
+}
+#endif /* CONFIG_APP_CONFIG_PERSISTENT */
+
 /**
  * @brief Find a configuration field by its name.
  *
@@ -478,6 +569,46 @@ static bool config_has_changed(const struct config_service *descr,
     return false;
 }
 
+#if defined(CONFIG_APP_CONFIG_PERSISTENT)
+/** @brief Encode and verify that a service can be restored before saving. */
+static int config_save_persistent(const struct config_service *descr, const void *updated)
+{
+    /* Protected by config_mutex; avoid a second service union on the caller stack. */
+    static union config_buffer restored;
+    int64_t fields;
+    int ret;
+
+    ret = json_encode(descr->schema, updated, storage_json, sizeof(storage_json));
+    if (ret <= 0) {
+        LOG_ERR("Configuration encoding failed: %s (%d)", descr->name, ret);
+        return -EIO;
+    }
+
+    /* Zephyr's fixed string decoder also limits the escaped input length. */
+    memset(&restored, 0, sizeof(restored));
+    fields = json_decode(descr->schema, storage_json, (size_t)ret, &restored);
+    if (fields < 0 || (uint64_t)fields != BIT64_MASK(descr->schema->field_count) || config_has_changed(descr, updated, &restored)) {
+        LOG_WRN("Configuration cannot be restored from JSON: %s", descr->name);
+        return -EINVAL;
+    }
+
+    /* Decode may modify the buffer; encode again before writing. */
+    ret = json_encode(descr->schema, updated, storage_json, sizeof(storage_json));
+    if (ret <= 0) {
+        return -EIO;
+    }
+
+    ret = config_storage_save(descr->name, storage_json, (size_t)ret);
+    if (ret != 0) {
+        LOG_ERR("Configuration save failed: %s (%d)", descr->name, ret);
+        return -EIO;
+    }
+
+    LOG_INF("Configuration saved: %s", descr->name);
+    return 0;
+}
+#endif
+
 /**
  * @brief Validate and commit updated service configuration.
  *
@@ -504,6 +635,13 @@ static int config_commit(const struct config_service *descr,
     if (!config_has_changed(descr, current, updated)) {
         return 0;
     }
+
+#if defined(CONFIG_APP_CONFIG_PERSISTENT)
+    ret = config_save_persistent(descr, updated);
+    if (ret < 0) {
+        return ret;
+    }
+#endif
 
     memcpy(current, updated, descr->size);
 
@@ -570,7 +708,6 @@ int config_set_json(const char *service, char *json, size_t length)
     const struct config_service *descr;
     union config_buffer temporary;
     void *data;
-    int64_t result;
     int ret;
 
     if (service == NULL || json == NULL || length == 0) {
@@ -591,20 +728,8 @@ int config_set_json(const char *service, char *json, size_t length)
 
     k_mutex_lock(&config_mutex, K_FOREVER);
 
-    memcpy(&temporary, data, descr->size);
-
-    result = json_decode(descr->schema,
-                         json,
-                         length,
-                         &temporary);
-
-    if (result < 0) {
-        ret = (int)result;
-        goto exit;
-    }
-
-    if (result == 0) {
-        ret = -EINVAL;
+    ret = config_decode_update(descr, data, json, length, &temporary);
+    if (ret < 0) {
         goto exit;
     }
 

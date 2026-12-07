@@ -63,7 +63,7 @@ Features developed in the initial firmware project and planned for migration:
 - [ ] I2C and SPI
 - [ ] Custom device drivers
 - [ ] Watchdog
-- [ ] Non-volatile storage
+- [x] Non-volatile storage (Settings/NVS; target validation pending)
 - [ ] Power management
 - [ ] MCUboot and firmware updates
 - [ ] System monitoring and diagnostics

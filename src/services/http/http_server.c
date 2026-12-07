@@ -4,7 +4,7 @@
  * @file http_server.c
  * @brief Embedded HTTP server, web resources and REST API.
  * @author Mehmet Cihangir
- * @date 2026-12-05
+ * @date 2026-12-06
  */
 
 #include <stdint.h>
@@ -25,6 +25,7 @@
 #include "system_info.h"
 #include "gnss.h"
 #include "tcp_client.h"
+#include "data_types.h"
 #include "json_schema.h"
 
 LOG_MODULE_REGISTER(http_server, CONFIG_APP_LOG_LEVEL);
@@ -165,7 +166,7 @@ static int status_handler(
 {
     struct net_if *iface;
     struct in_addr *ipv4;
-    struct gnss_data gnss;
+    struct gnss_data gnss = {0};
     char ip_str[NET_IPV4_ADDR_LEN] = "0.0.0.0";
     int len;
 
@@ -178,7 +179,7 @@ static int status_handler(
     }
 
     /* Initialize device status data */
-    struct data_status data = {
+    struct device_status data = {
         .network = network_get_state_string(),
         .uptime = (uint32_t)(k_uptime_get() / 1000),
         .temperature_mc = 0,
@@ -322,7 +323,9 @@ static int gnss_handler(
     struct http_response_ctx *response_ctx,
     void *user_data)
 {
-    struct gnss_data gnss;
+    struct gnss_data data = {
+        .type = "gnss"
+    };
     int ret;
     int len;
 
@@ -334,23 +337,12 @@ static int gnss_handler(
         return 0;
     }
 
-    ret = gnss_get_data(&gnss);
+    ret = gnss_get_data(&data);
 
     if (ret < 0) {
         LOG_ERR("Failed to get GNSS data: %d", ret);
         return ret;
     }
-
-    struct data_gnss data = {
-        .type = "gnss",
-        .latitude_e6 = gnss.latitude_e6,
-        .longitude_e6 = gnss.longitude_e6,
-        .altitude_mm = gnss.altitude_mm,
-        .speed_mm_s = gnss.speed_mm_s,
-        .satellites = gnss.satellites,
-        .fix = gnss.fix,
-        .simulated = gnss.simulated
-    };
 
     len = json_encode(&schema_gnss,
                       &data,

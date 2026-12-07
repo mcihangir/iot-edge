@@ -52,6 +52,11 @@ target_sources(app PRIVATE
     src/config_manager/config_manager.c
 )
 
+target_sources_ifdef(CONFIG_APP_CONFIG_PERSISTENT
+    app PRIVATE
+    src/config_manager/config_storage.c
+)
+
 # Embed default JSON configuration
 generate_inc_file_for_target(
     app

@@ -1,8 +1,8 @@
 # 05 — HTTP Server and Web Dashboard
 
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
-**Updated:** 2026-12-05  
-**Status:** Embedded web UI and seven generic configuration endpoints; latest build reported working.
+**Updated:** 2026-12-06  
+**Status:** Embedded web UI and seven generic configuration endpoints; shared-model refactoring requires target regression testing.
 
 ## 1. Purpose and architecture
 
@@ -14,6 +14,8 @@ The device hosts its own web interface on TCP port 80 using Zephyr's native HTTP
 
 ```text
 include/http_server.h
+include/data_types.h
+include/json_schema.h
 src/services/http/http_server.c
 web/index.html
 web/style.css
@@ -94,7 +96,7 @@ Example payload (illustrative, not a recorded response):
 {"network":"READY","uptime":251,"temperature_mc":34531,"temperature_valid":true,"ip_address":"10.134.104.96","services":{"HTTP Server":"Running","TCP Client":"Idle","MQTT Client":"Unknown"}}
 ```
 
-Uptime is seconds; temperature is millidegrees Celsius. `temperature_valid` indicates whether the value may be displayed. `schema_status` defines the serialized members, not the initializer alone. The supplied schema patch still lists legacy provider status keys (Network Manager, Temperature Sensor, GNSS) and omits UDP in its descriptor; the HTTP patch initializes UDP. The exact final synchronized header/descriptor was not supplied. The browser accepts absent states and displays only the seven communication services. MQTT state in this HTTP patch is `Unknown` despite successful MQTT publishing; no live MQTT state accessor is wired here.
+Uptime is seconds; temperature is millidegrees Celsius. `temperature_valid` indicates whether the value may be displayed. `schema_status` defines the serialized members, not the initializer alone. The current nested `services_status` descriptor includes the legacy provider status keys (Network Manager, Temperature Sensor, GNSS) and UDP. `status_handler()` builds a `device_status` snapshot using the shared models. The browser accepts absent states and displays only the seven communication services. MQTT state in this HTTP patch is `Unknown` despite successful MQTT publishing; no live MQTT state accessor is wired here.
 
 ### 5.2 System information
 
@@ -102,7 +104,7 @@ Fields: `device_name`, `board`, `mcu`, `architecture`, `os`, `os_version`, `app_
 
 ### 5.3 GNSS
 
-Uses `schema_gnss`: `type`, `latitude_e6`, `longitude_e6`, `altitude_mm`, `speed_mm_s`, `satellites`, `fix`, `simulated`. Coordinates are scaled integers. Browser converts to degrees/metres/km/h. GNSS remains simulated.
+Uses `schema_gnss`: `type`, `latitude_e6`, `longitude_e6`, `altitude_mm`, `speed_mm_s`, `satellites`, `fix`, `simulated`. Coordinates are scaled integers. Browser converts to degrees/metres/km/h. GNSS remains simulated. The handler initializes `struct gnss_data data = { .type = "gnss" };`, calls `gnss_get_data(&data)` and encodes that same object. No separate JSON-only GNSS structure is created. `system_info_get()` continues to return a pointer to immutable system information. See [Central JSON Schema](08_json_schema.md).
 
 ## 6. Generic configuration GET and PUT
 

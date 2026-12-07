@@ -51,6 +51,14 @@ config APP_CONFIG_RUNTIME
       When disabled, only default configuration loading
       and read-only structure access are available.
 
+config APP_CONFIG_PERSISTENT
+    bool "Enable persistent application configuration"
+    depends on APP_CONFIG_RUNTIME && SETTINGS_NVS
+    default n
+    help
+      Restore saved service JSON at startup and persist changed
+      service configurations using the Zephyr Settings NVS backend.
+
 config APP_CONFIG_SHELL
     bool "Enable application configuration shell"
     depends on APP_CONFIG_RUNTIME

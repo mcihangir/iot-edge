@@ -4,7 +4,7 @@
  * @file json_schema.c
  * @brief Centralized JSON schemas and generic serialization.
  * @author Mehmet Cihangir
- * @date 2026-12-05
+ * @date 2026-12-06
  */
 
 #include <errno.h>
@@ -13,7 +13,7 @@
 #include <zephyr/sys/util.h>
 
 #include "json_schema.h"
-#include "system_info.h"
+#include "data_types.h"
 #include "config_types.h"
 
 /* ============================================================
@@ -24,41 +24,41 @@
  * @brief GNSS JSON field descriptors.
  */
 static const struct json_obj_descr desc_json_gnss[] = {
-    JSON_OBJ_DESCR_PRIM(struct data_gnss, type, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM(struct data_gnss, latitude_e6, JSON_TOK_NUMBER),
-    JSON_OBJ_DESCR_PRIM(struct data_gnss, longitude_e6, JSON_TOK_NUMBER),
-    JSON_OBJ_DESCR_PRIM(struct data_gnss, altitude_mm, JSON_TOK_NUMBER),
-    JSON_OBJ_DESCR_PRIM(struct data_gnss, speed_mm_s, JSON_TOK_UINT),
-    JSON_OBJ_DESCR_PRIM(struct data_gnss, satellites, JSON_TOK_UINT),
-    JSON_OBJ_DESCR_PRIM(struct data_gnss, fix, JSON_TOK_TRUE),
-    JSON_OBJ_DESCR_PRIM(struct data_gnss, simulated, JSON_TOK_TRUE)
+    JSON_OBJ_DESCR_PRIM(struct gnss_data, type, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct gnss_data, latitude_e6, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_PRIM(struct gnss_data, longitude_e6, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_PRIM(struct gnss_data, altitude_mm, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_PRIM(struct gnss_data, speed_mm_s, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct gnss_data, satellites, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct gnss_data, fix, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct gnss_data, simulated, JSON_TOK_TRUE)
 };
 
 /**
  * @brief Sensors JSON field descriptors.
  */
 static const struct json_obj_descr desc_json_sensors[] = {
-    JSON_OBJ_DESCR_PRIM(struct data_sensors, type, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM(struct data_sensors, temperature_mc, JSON_TOK_NUMBER)
+    JSON_OBJ_DESCR_PRIM(struct sensors_data, type, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct sensors_data, temperature_mc, JSON_TOK_NUMBER)
 };
 
 /**
  * @brief Digital I/O JSON field descriptors.
  */
 static const struct json_obj_descr desc_json_io[] = {
-    JSON_OBJ_DESCR_PRIM(struct data_io, type, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM(struct data_io, state, JSON_TOK_UINT)
+    JSON_OBJ_DESCR_PRIM(struct io_data, type, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct io_data, state, JSON_TOK_UINT)
 };
 
 /**
  * @brief System JSON field descriptors.
  */
 static const struct json_obj_descr desc_json_system[] = {
-    JSON_OBJ_DESCR_PRIM(struct data_system, type, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM(struct data_system, uptime_sec, JSON_TOK_UINT64),
-    JSON_OBJ_DESCR_PRIM(struct data_system, app_version, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM(struct data_system, network_state, JSON_TOK_NUMBER),
-    JSON_OBJ_DESCR_PRIM(struct data_system, tcp_state, JSON_TOK_NUMBER)
+    JSON_OBJ_DESCR_PRIM(struct system_data, type, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct system_data, uptime_sec, JSON_TOK_UINT64),
+    JSON_OBJ_DESCR_PRIM(struct system_data, app_version, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct system_data, network_state, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_PRIM(struct system_data, tcp_state, JSON_TOK_NUMBER)
 };
 
 /* ============================================================
@@ -84,28 +84,28 @@ static const struct json_obj_descr desc_json_system_info[] = {
  * @brief Service status JSON field descriptors.
  */
 static const struct json_obj_descr desc_json_services[] = {
-    JSON_OBJ_DESCR_PRIM_NAMED(struct data_services, "HTTP Server", http_server, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM_NAMED(struct data_services, "Network Manager", network_manager, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM_NAMED(struct data_services, "Temperature Sensor", temperature_sensor, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM_NAMED(struct data_services, "GNSS", gnss, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM_NAMED(struct data_services, "TCP Client", tcp_client, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM_NAMED(struct data_services, "TCP Server", tcp_server, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM_NAMED(struct data_services, "UDP", udp, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM_NAMED(struct data_services, "MQTT Client", mqtt_client, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM_NAMED(struct data_services, "HTTP Client", http_client, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM_NAMED(struct data_services, "FTP Client", ftp_client, JSON_TOK_STRING)
+    JSON_OBJ_DESCR_PRIM_NAMED(struct services_status, "HTTP Server", http_server, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM_NAMED(struct services_status, "Network Manager", network_manager, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM_NAMED(struct services_status, "Temperature Sensor", temperature_sensor, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM_NAMED(struct services_status, "GNSS", gnss, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM_NAMED(struct services_status, "TCP Client", tcp_client, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM_NAMED(struct services_status, "TCP Server", tcp_server, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM_NAMED(struct services_status, "UDP", udp, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM_NAMED(struct services_status, "MQTT Client", mqtt_client, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM_NAMED(struct services_status, "HTTP Client", http_client, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM_NAMED(struct services_status, "FTP Client", ftp_client, JSON_TOK_STRING)
 };
 
 /**
  * @brief Device status JSON field descriptors.
  */
 static const struct json_obj_descr desc_json_status[] = {
-    JSON_OBJ_DESCR_PRIM(struct data_status, network, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_PRIM(struct data_status, uptime, JSON_TOK_UINT),
-    JSON_OBJ_DESCR_PRIM(struct data_status, temperature_mc, JSON_TOK_NUMBER),
-    JSON_OBJ_DESCR_PRIM(struct data_status, temperature_valid, JSON_TOK_TRUE),
-    JSON_OBJ_DESCR_PRIM(struct data_status, ip_address, JSON_TOK_STRING),
-    JSON_OBJ_DESCR_OBJECT(struct data_status, services, desc_json_services)
+    JSON_OBJ_DESCR_PRIM(struct device_status, network, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct device_status, uptime, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct device_status, temperature_mc, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_PRIM(struct device_status, temperature_valid, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct device_status, ip_address, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_OBJECT(struct device_status, services, desc_json_services)
 };
 
 /* ============================================================

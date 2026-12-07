@@ -4,7 +4,7 @@
  * @file telemetry_manager.c
  * @brief Periodic telemetry scheduling and report management.
  * @author Mehmet Cihangir
- * @date 2026-12-04
+ * @date 2026-12-06
  */
 
 #include <zephyr/kernel.h>
@@ -22,6 +22,7 @@
 #include "network_manager.h"
 #include "tcp_client.h"
 #include "system_info.h"
+#include "data_types.h"
 #include "json_schema.h"
 
 
@@ -64,44 +65,33 @@ static const char *const telemetry_names[] = {
 /**
  * @brief Build a telemetry JSON message.
  *
- * @param type Telemetry report type.
- * @param buffer Destination buffer.
- * @param size Destination buffer size.
+ * @param[in] type Telemetry report type.
+ * @param[out] buffer Destination buffer.
+ * @param[in] size Destination buffer size.
  *
  * @return JSON message length or negative errno.
  */
-static int telemetry_build_json(enum telemetry_type type,
-                                char *buffer,
-                                size_t size)
+static int telemetry_build_json(enum telemetry_type type, char *buffer, size_t size)
 {
     int ret;
 
     switch (type) {
 
     case TELEMETRY_GNSS: {
-        struct gnss_data gnss;
+        struct gnss_data data = {
+            .type = telemetry_names[TELEMETRY_GNSS]
+        };
 
-        ret = gnss_get_data(&gnss);
+        ret = gnss_get_data(&data);
         if (ret < 0) {
             return ret;
         }
-
-        struct data_gnss data = {
-            .type = telemetry_names[TELEMETRY_GNSS],
-            .latitude_e6 = gnss.latitude_e6,
-            .longitude_e6 = gnss.longitude_e6,
-            .altitude_mm = gnss.altitude_mm,
-            .speed_mm_s = gnss.speed_mm_s,
-            .satellites = gnss.satellites,
-            .fix = gnss.fix,
-            .simulated = gnss.simulated
-        };
 
         return json_encode(&schema_gnss, &data, buffer, size);
     }
 
     case TELEMETRY_SENSORS: {
-        struct data_sensors data = {
+        struct sensors_data data = {
             .type = telemetry_names[TELEMETRY_SENSORS]
         };
 
@@ -114,7 +104,7 @@ static int telemetry_build_json(enum telemetry_type type,
     }
 
     case TELEMETRY_IO: {
-        struct data_io data = {
+        struct io_data data = {
             .type = telemetry_names[TELEMETRY_IO]
         };
 
@@ -129,7 +119,7 @@ static int telemetry_build_json(enum telemetry_type type,
     case TELEMETRY_SYSTEM: {
         const struct system_info *info = system_info_get();
 
-        struct data_system data = {
+        struct system_data data = {
             .type = telemetry_names[TELEMETRY_SYSTEM],
             .uptime_sec = (uint64_t)(k_uptime_get() / 1000),
             .app_version = info->app_version,

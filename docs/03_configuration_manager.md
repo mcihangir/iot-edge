@@ -1,8 +1,8 @@
 # 03 — Configuration Manager
 
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
-**Updated:** 2026-12-05  
-**Status:** Seven configuration groups and generic HTTP endpoints added; latest build reported working. Persistence and full live-service testing pending.
+**Updated:** 2026-12-07  
+**Status:** Seven configuration groups and generic HTTP endpoints added; latest build reported working. Per-service Settings/NVS persistence implemented; target build, Shell save and reset/restore passed; power-cycle and Web tests pending.
 
 ## 1. Purpose and architecture
 
@@ -17,6 +17,8 @@ config/default_config.json
 include/config_types.h
 include/config_manager.h
 src/config_manager/config_manager.c
+src/config_manager/config_storage.c
+src/config_manager/config_storage.h
 include/json_schema.h
 src/json_schema.c
 src/shell/shell_config.c
@@ -77,7 +79,7 @@ The subsequent manager and schema patches add `udp`, `http_client`, and `ftp_cli
 | `http_client` | enabled, url, timeout_ms |
 | `ftp_client` | enabled, host, port, username, passive_mode, connect_timeout_ms |
 
-Fixed arrays own configuration strings. `config_id` and `app_config` must contain matching entries for all seven services. The FTP schema deliberately describes connection parameters, not transfer operations. HTTP URL validation does not establish HTTPS implementation. Only the existing TCP prototype and MQTT transport have code; the other new schemas are configuration contracts.
+Fixed arrays own configuration strings. `config_id` and `app_config` must contain matching entries for all seven services. The FTP schema deliberately describes connection parameters, not transfer operations. HTTP URL validation does not establish HTTPS implementation. TCP Client and MQTT Client are implemented; the TCP Server, UDP, HTTP Client and FTP Client schemas are configuration contracts.
 
 ## 4. Build-time embedding and initialization
 
@@ -99,7 +101,7 @@ static struct app_config runtime_config;
 K_MUTEX_DEFINE(config_mutex);
 ```
 
-`config_init()` copies the embedded JSON into a temporary writable array, clears the runtime structure, parses it, checks the root presence mask and version, and validates each service. `main()` calls initialization before starting dependent services and stops initialization on failure. There is no persistent writable JSON copy or readiness-event wait in the current design.
+`config_init()` copies the embedded JSON into a temporary writable array, clears the runtime structure, parses it, checks the root presence mask and version, and validates each service. `main()` calls initialization before starting dependent services and stops initialization on failure. After successful default validation, `config_init()` overlays available valid persistent service JSON using the same schema and validation. See [11 — Persistent Configuration](11_persistent_configuration.md). There is no readiness-event wait.
 
 The updated root mask is `BIT64_MASK(schema_config_app.field_count)` (eight fields, `0xFF`). It checks top-level presence, not every nested field. Negative parser results are errors. The previous key `config_version` must not be used with the current `version` descriptor. Nested required-field presence is not fully enforced.
 
@@ -142,7 +144,7 @@ Service names use underscores (`tcp_client`, `tcp_server`, etc.). The HTTP URL u
 
 ![Update transaction (conceptual)](assets/configuration_manager/validation.svg)
 
-The mutex covers snapshot, parsing/conversion, validation and commit. A temporary union holds only one service. Unspecified fields retain their previous values. A failed validation leaves the entire runtime configuration unchanged. Field setters use the same validation/commit path without a JSON round trip. Comparisons use described fields rather than structure padding.
+The mutex covers snapshot, parsing/conversion, validation and commit. A temporary union holds only one service. Unspecified fields retain their previous values. A failed validation leaves the entire runtime configuration unchanged. Field setters use the same validation/commit path. With persistence enabled, changed candidates from either setter are encoded and checked for JSON round-trip compatibility, then saved before the RAM commit. Comparisons use described fields rather than structure padding.
 
 | Parameter | Current policy |
 |---|---|
@@ -165,7 +167,7 @@ Field setter checks string capacity, integer conversion and boolean syntax (`tru
 
 `K_EVENT_DEFINE(config_event)` provides one bit per service (`BIT(id)`, maximum 32 IDs). A successful changed commit posts the bit after unlocking. Unchanged or rejected updates do not intentionally post. `config_wait_changed()` uses `k_event_wait_safe()` to consume the bit. Notifications can coalesce; consumers must read the latest snapshot. This is not a queued broadcast to multiple independent consumers of the same bit.
 
-Telemetry waits on its event between deadlines. MQTT waits on its event when disabled or during reconnect delay; it does not apply changed settings inside an active session yet. The TCP prototype does not consume its event.
+Telemetry waits on its event between deadlines. MQTT waits on its event when disabled or during reconnect delay; it does not apply changed settings inside an active session yet. TCP checks its configuration event during connection and active operation, and waits on it when disabled or retrying.
 
 ## 9. Shell and HTTP integration
 
@@ -177,7 +179,7 @@ config get tcp_server max_clients
 config set tcp_server max_clients 5
 ```
 
-Shell accesses public APIs only. HTTP exposes seven GET/PUT endpoints through one shared handler; see [HTTP Server](05_http_server.md). Shell generic get/set delegates to the manager, but the archive’s `config show` explicitly lists only the original four groups. The final expanded shell source was not supplied.
+Shell accesses public APIs only. HTTP exposes seven GET/PUT endpoints through one shared handler; see [HTTP Server](05_http_server.md). Shell generic get/set delegates to the manager, but the archive’s `config show` explicitly lists only the original four groups. The 6 December Shell source still explicitly lists these four groups; the generic get/set commands use the manager.
 
 ## 10. Kconfig and memory
 
@@ -185,6 +187,7 @@ Shell accesses public APIs only. HTTP exposes seven GET/PUT endpoints through on
 CONFIG_JSON_LIBRARY=y
 CONFIG_APP_CONFIG_RUNTIME=y
 CONFIG_APP_CONFIG_SHELL=y
+CONFIG_APP_CONFIG_PERSISTENT=y
 ```
 
 Core initialization and structure getter remain available when runtime configuration is disabled. `APP_CONFIG_RUNTIME` selects events; `APP_CONFIG_SHELL` depends on runtime configuration and Shell. The mutex remains unconditional. The updated HTTP config resources are guarded by CONFIG_APP_CONFIG_RUNTIME; a runtime-off build still requires verification.
@@ -207,7 +210,7 @@ The old two-service footprint (332 bytes) is obsolete. Re-measure `sizeof(struct
 
 ## 12. Roadmap
 
-The seven-group firmware build was reported working on 5 December. Explicit per-endpoint GET/PUT and runtime transition results are not available for every group. The next configuration development is persistence (Zephyr Settings / NVS), after TCP Client. Define versioning, save policy, power-loss recovery and factory reset before implementing it. Changes currently remain volatile.
+The seven-group firmware build was reported working on 5 December. Explicit per-endpoint GET/PUT and runtime transition results are not available for every group. Per-service persistence was verified on STM32 on 7 December: TCP and MQTT saved independently and restored after reset; UDP retained its default. Physical power-cycle, Web persistence and unchanged-value target tests remain pending. Factory reset is deferred. See [11 — Persistent Configuration](11_persistent_configuration.md).
 
 ## References
 

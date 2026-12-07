@@ -387,7 +387,7 @@ Guard calls from `main.c` with `#if defined(CONFIG_APP_NETWORKING)`. Do not add 
 | CONNECTING (1) | Interface coming up / acquiring address |
 | READY (2) | DHCP bound on an up interface; READY bit posted |
 
-State is atomic; the readiness event is level-like, not a queued message. The callbacks filter on `net_if_get_default()`. READY does not mean Internet, DNS or broker reachability. MQTT checks readiness before connecting and handles transport errors separately. The existing TCP prototype waits for READY before its single connection attempt.
+State is atomic; the readiness event is level-like, not a queued message. The callbacks filter on `net_if_get_default()`. READY does not mean Internet, DNS or broker reachability. MQTT checks readiness before connecting and handles transport errors separately. The persistent TCP client waits for READY before connecting and checks network readiness during active operation.
 
 The archived `prj.conf` enables `CONFIG_NET_DHCPV4`, `CONFIG_DNS_RESOLVER`, `CONFIG_DNS_RESOLVER_AUTO_INIT`, `CONFIG_NET_DHCPV4_OPTION_DNS_ADDRESS` and `CONFIG_ZVFS_EVENTFD_MAX=4`. DHCP lease and DNS resolution were observed on target on 5 December. See [MQTT troubleshooting](07_mqtt_service.md#10-dns-and-eventfd-troubleshooting) for the eventfd diagnosis.
 
@@ -446,11 +446,11 @@ Use separate build directories to avoid cached settings leaking between profiles
 5. Implement TCP client/server, then MQTT temperature telemetry and remote PWM control.
 6. Integrate internal messaging using queues and later Zbus/SMF.
 
-**Current status:** Hardware definitions and driver selection rules are documented. The latest build failed during CMake regeneration; the underlying diagnostic was not supplied. DHCP, TCP and MQTT operation are not yet confirmed. The configuration and code above are the recommended integration baseline, not a record of successful testing.
+**Historical integration note:** Earlier CMake regeneration failed with an unavailable diagnostic. Subsequent project logs demonstrated Ethernet/DHCP and MQTT operation; the 6 December source contains a persistent TCP client. Post-refactoring target validation remains open.
 
 ## 9. Project ownership and next milestones
 
-The application owns policy, overlays and feature configuration; upstream Zephyr owns board definitions and drivers. The Ethernet/DHCP, HTTP and MQTT paths have been demonstrated. The TCP Client connection prototype is present; persistent reconnect and Zbus transmission are the next step. See [TCP Client](09_tcp_client.md). Future multi-interface selection and SMF remain planned. Keep sensor and PWM functionality independent of network availability.
+The application owns policy, overlays and feature configuration; upstream Zephyr owns board definitions and drivers. The Ethernet/DHCP, HTTP and MQTT paths have been demonstrated. The TCP Client implements persistent reconnect and Zbus transmission; target regression testing remains open. See [TCP Client](09_tcp_client.md). Future multi-interface selection and SMF remain planned. Keep sensor and PWM functionality independent of network availability.
 
 ## 10. Network behavior: from cable to application message
 

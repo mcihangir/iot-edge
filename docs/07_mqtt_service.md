@@ -299,7 +299,7 @@ Other production priorities: TLS and broker authentication, authorization of inb
 
 ## 12. Documentation scope
 
-The last full archive includes `src/services/mqtt/mqtt_client.c`; the outer lifecycle and inner active-session loop, subscriber behavior and buffer limits were checked against that source. The later boot log confirms MQTT connection and periodic telemetry publication. The HTTP status patch does not expose actual MQTT connection state. Active-session config changes, reliable delivery and offline storage remain unimplemented. See [Web UI](10_web_interface.md) and [TCP Client plan](09_tcp_client.md).
+The last full archive includes `src/services/mqtt/mqtt_client.c`; the outer lifecycle and inner active-session loop, subscriber behavior and buffer limits were checked against that source. The later boot log confirms MQTT connection and periodic telemetry publication. The HTTP status patch does not expose actual MQTT connection state. Active-session config changes, reliable delivery and offline storage remain unimplemented. See [Web UI](10_web_interface.md) and [TCP Client Service](09_tcp_client.md).
 
 ## References
 

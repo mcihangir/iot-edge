@@ -18,7 +18,7 @@
 #include "config_types.h"
 
 /**
- * @brief Initialize configuration from embedded default JSON.
+ * @brief Initialize defaults and restore saved configuration when enabled.
  *
  * @return 0 on success, negative errno on failure.
  */
@@ -61,6 +61,7 @@ int config_get_json(const char *service,
  * @param[in]     length  JSON input length in bytes.
  *
  * @note Fields not present in the JSON input retain their current values.
+ * @note When persistence is enabled, changed service JSON is saved before RAM commit.
  * @note A configuration change event is published only if values change.
  *
  * @return 0 on success, negative errno on failure.
@@ -93,6 +94,7 @@ int config_get_field(const char *service,
  * @param[in] value   New field value as a string.
  *
  * @note A configuration change event is published only if the value changes.
+ * @note When persistence is enabled, changed service JSON is saved before RAM commit.
  *
  * @return 0 on success, negative errno on failure.
  */
