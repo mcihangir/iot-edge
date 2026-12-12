@@ -85,3 +85,13 @@ config APP_MQTT_CLIENT
     default y
     help
       Enable the application MQTT client service.
+
+config APP_MODEM_MANAGER
+    bool "Enable cellular modem manager"
+    depends on USB_HOST_STACK && USBH_VENDOR_SERIAL
+    depends on MODEM_MODULES && MODEM_PIPE && MODEM_BACKEND_UART
+    depends on MODEM_BACKEND_UART_ASYNC
+    default n
+    help
+      Enable USB cellular modem initialization and manual AT commands.
+      The modem worker runs independently of the application main thread.

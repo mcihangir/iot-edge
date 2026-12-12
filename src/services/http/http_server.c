@@ -150,7 +150,7 @@ static const char *tcp_client_get_state_string(void)
  * @brief Handle HTTP GET requests for device status.
  *
  * @param[in] client HTTP client context.
- * @param[in] status HTTP request data status.
+ * @param[in] status HTTP transaction status.
  * @param[in] request_ctx HTTP request context.
  * @param[out] response_ctx HTTP response context.
  * @param[in] user_data User-defined callback data.
@@ -159,7 +159,7 @@ static const char *tcp_client_get_state_string(void)
  */
 static int status_handler(
     struct http_client_ctx *client,
-    enum http_data_status status,
+    enum http_transaction_status status,
     const struct http_request_ctx *request_ctx,
     struct http_response_ctx *response_ctx,
     void *user_data)
@@ -174,7 +174,7 @@ static int status_handler(
     ARG_UNUSED(request_ctx);
     ARG_UNUSED(user_data);
 
-    if (status != HTTP_SERVER_DATA_FINAL) {
+    if (status != HTTP_SERVER_REQUEST_DATA_FINAL) {
         return 0;
     }
 
@@ -259,7 +259,7 @@ static int status_handler(
  * @brief Handle HTTP GET requests for system information.
  *
  * @param[in] client HTTP client context.
- * @param[in] status HTTP request data status.
+ * @param[in] status HTTP transaction status.
  * @param[in] request_ctx HTTP request context.
  * @param[out] response_ctx HTTP response context.
  * @param[in] user_data User-defined callback data.
@@ -268,7 +268,7 @@ static int status_handler(
  */
 static int system_info_handler(
     struct http_client_ctx *client,
-    enum http_data_status status,
+    enum http_transaction_status status,
     const struct http_request_ctx *request_ctx,
     struct http_response_ctx *response_ctx,
     void *user_data)
@@ -280,7 +280,7 @@ static int system_info_handler(
     ARG_UNUSED(request_ctx);
     ARG_UNUSED(user_data);
 
-    if (status != HTTP_SERVER_DATA_FINAL) {
+    if (status != HTTP_SERVER_REQUEST_DATA_FINAL) {
         return 0;
     }
 
@@ -309,7 +309,7 @@ static int system_info_handler(
  * @brief Handle HTTP GET requests for GNSS positioning data.
  *
  * @param[in] client HTTP client context.
- * @param[in] status HTTP request data status.
+ * @param[in] status HTTP transaction status.
  * @param[in] request_ctx HTTP request context.
  * @param[out] response_ctx HTTP response context.
  * @param[in] user_data User-defined callback data.
@@ -318,7 +318,7 @@ static int system_info_handler(
  */
 static int gnss_handler(
     struct http_client_ctx *client,
-    enum http_data_status status,
+    enum http_transaction_status status,
     const struct http_request_ctx *request_ctx,
     struct http_response_ctx *response_ctx,
     void *user_data)
@@ -333,7 +333,7 @@ static int gnss_handler(
     ARG_UNUSED(request_ctx);
     ARG_UNUSED(user_data);
 
-    if (status != HTTP_SERVER_DATA_FINAL) {
+    if (status != HTTP_SERVER_REQUEST_DATA_FINAL) {
         return 0;
     }
 
@@ -395,19 +395,19 @@ static void http_config_reset(struct http_config_resource *resource)
  * @brief Handle HTTP GET requests for a service configuration.
  *
  * @param[in,out] resource Configuration resource context.
- * @param[in] status HTTP request data status.
+ * @param[in] status HTTP transaction status.
  * @param[out] response_ctx HTTP response context.
  *
  * @return 0 on success, negative errno on failure.
  */
 static int http_config_get_handler(
     struct http_config_resource *resource,
-    enum http_data_status status,
+    enum http_transaction_status status,
     struct http_response_ctx *response_ctx)
 {
     int ret;
 
-    if (status != HTTP_SERVER_DATA_FINAL) {
+    if (status != HTTP_SERVER_REQUEST_DATA_FINAL) {
         return 0;
     }
 
@@ -432,7 +432,7 @@ static int http_config_get_handler(
  * @brief Receive and apply HTTP PUT configuration data.
  *
  * @param[in,out] resource Configuration resource context.
- * @param[in] status HTTP request data status.
+ * @param[in] status HTTP transaction status.
  * @param[in] request_ctx HTTP request context.
  * @param[out] response_ctx HTTP response context.
  *
@@ -440,7 +440,7 @@ static int http_config_get_handler(
  */
 static int http_config_put_handler(
     struct http_config_resource *resource,
-    enum http_data_status status,
+    enum http_transaction_status status,
     const struct http_request_ctx *request_ctx,
     struct http_response_ctx *response_ctx)
 {
@@ -459,7 +459,7 @@ static int http_config_put_handler(
         }
     }
 
-    if (status != HTTP_SERVER_DATA_FINAL) {
+    if (status != HTTP_SERVER_REQUEST_DATA_FINAL) {
         return 0;
     }
 
@@ -510,7 +510,7 @@ static int http_config_put_handler(
  * @brief Dispatch HTTP configuration requests for any registered service.
  *
  * @param[in] client HTTP client context.
- * @param[in] status HTTP request data status.
+ * @param[in] status HTTP transaction status.
  * @param[in] request_ctx HTTP request context.
  * @param[out] response_ctx HTTP response context.
  * @param[in,out] user_data Configuration resource context.
@@ -519,7 +519,7 @@ static int http_config_put_handler(
  */
 static int http_config_handler(
     struct http_client_ctx *client,
-    enum http_data_status status,
+    enum http_transaction_status status,
     const struct http_request_ctx *request_ctx,
     struct http_response_ctx *response_ctx,
     void *user_data)
@@ -530,7 +530,9 @@ static int http_config_handler(
         return -EINVAL;
     }
 
-    if (status == HTTP_SERVER_DATA_ABORTED) {
+    /* Reset request progress on either terminal transaction notification. */
+    if (status == HTTP_SERVER_TRANSACTION_ABORTED ||
+        status == HTTP_SERVER_TRANSACTION_COMPLETE) {
         http_config_reset(resource);
         return 0;
     }

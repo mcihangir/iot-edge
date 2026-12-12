@@ -73,6 +73,9 @@ target_sources_ifdef(CONFIG_APP_CONFIG_SHELL
     src/shell/shell_config.c
 )
 
+# Redirect direct AT commands through the shell alias wrapper.
+zephyr_ld_options(-Wl,--wrap=z_shell_expand_alias)
+
 # ============================================================
 # Inter-Process Communication (IPC)
 # ============================================================
@@ -111,7 +114,19 @@ target_sources(app PRIVATE
 # Connectivity
 # ============================================================
 
-# Future Ethernet, Wi-Fi and Cellular connectivity modules.
+if(CONFIG_APP_MODEM_MANAGER)
+    target_sources(app PRIVATE
+        src/connectivity/cellular/modem_manager.c
+        src/connectivity/cellular/at_client.c
+    )
+
+    target_sources_ifdef(CONFIG_SHELL
+        app PRIVATE
+        src/shell/shell_modem.c
+    )
+endif()
+
+# Future Wi-Fi and Bluetooth connectivity modules.
 
 # ============================================================
 # Network Management
