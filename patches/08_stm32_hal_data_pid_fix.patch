@@ -1,0 +1,17 @@
+diff --git a/stm32cube/stm32h5xx/drivers/src/stm32h5xx_hal_hcd.c b/stm32cube/stm32h5xx/drivers/src/stm32h5xx_hal_hcd.c
+index 25f51182..61cb1462 100644
+--- a/stm32cube/stm32h5xx/drivers/src/stm32h5xx_hal_hcd.c
++++ b/stm32cube/stm32h5xx/drivers/src/stm32h5xx_hal_hcd.c
+@@ -4059,7 +4059,11 @@ static void HCD_HC_OUT_IRQHandler(HCD_HandleTypeDef *hhcd, uint8_t chnum)
+         if ((hhcd->hc[ch_num & 0xFU].ep_type == EP_TYPE_BULK) ||
+             (hhcd->hc[ch_num & 0xFU].ep_type == EP_TYPE_INTR))
+         {
+-          hhcd->hc[ch_num & 0xFU].toggle_out ^= 1U;
++            hhcd->hc[ch_num & 0xFU].toggle_out ^= 1U;
++
++            hhcd->hc[ch_num & 0xFU].data_pid =
++                hhcd->hc[ch_num & 0xFU].toggle_out ?
++                HC_PID_DATA1 : HC_PID_DATA0;
+         }
+ 
+         /* Transfer no yet finished only one packet of mps is transferred and ACKed from device */

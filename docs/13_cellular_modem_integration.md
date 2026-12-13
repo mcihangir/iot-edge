@@ -1,46 +1,67 @@
 # 13 — Cellular Modem Integration
 
-**Project:** IoT-Edge · Zephyr v4.5.0 · STM32 NUCLEO-H563ZI · Telit LE910C4-WWX  
-**Date:** 2026-12-11  
-**Status:** Initial integration source prepared in `iot-edge-modem-integration.zip`; build/flash and AT tests pending. Direct AT routing is a proposed change, not implemented in the current package.
+**Project:** IoT-Edge · STM32 NUCLEO-H563ZI · Telit LE910C4-WWX · Zephyr v4.5.0  
+**Updated:** 2026-12-12  
+**Status:** Manual USB AT and native CDC-ECM IP connectivity implemented. Automatic cellular network selection and full end-to-end regression remain open.
 
-## 1. Design
+## 1. Architecture and integrated dependencies
 
-Cellular connectivity is a technology-specific component below Network Manager and independent of TCP, MQTT and HTTP services. Wi-Fi and Bluetooth may receive their own folders later. Do not create a separate AT test application or replace the existing console. See [12](12_usb_host.md) for the USB driver changes.
+| Layer | Source | Responsibility |
+|---|---|---|
+| USB Host Stack | Native Zephyr v4.5.0 | Enumeration, configuration, class matching, transfer management |
+| STM32 UHC | PR #125381, local `fc5c4f7767c` | USB_DRD_FS controller operations |
+| STM32 HAL HCD | Existing `hal_stm32` `c9550199`, local DATA PID fix | Low-level USB transfer execution |
+| Vendor Serial | PR #99173, local `fc5c4f7767c` plus Telit adaptations | Virtual asynchronous UART `usbh_vs_0` |
+| CDC-ECM | PR #100289, three local cherry-picks plus Telit adaptations | Native Ethernet `net_if` over USB |
+| Modem subsystem | Native Zephyr Modem Pipe and UART backend | Asynchronous AT transport abstraction |
+| Network subsystem | Native Zephyr networking | Ethernet, IPv4, DHCP, DNS, TCP, UDP and sockets |
+| IoT-Edge | Application code | Modem lifecycle, shell, telemetry and services |
+
+Full revision history and hardware details: [12 — USB Host](12_usb_host.md).
 
 ![Cellular architecture](assets/cellular_modem_integration/architecture.svg)
 
-| Component | Responsibility |
-|---|---|
-| `modem_manager.c` | Initialize USB host and UART backend, own the worker and modem lifecycle |
-| `at_client.c` | Attach to Modem Pipe, submit complete AT commands and process incoming data |
-| `shell_modem.c` | Existing Shell integration and response formatting |
-| Zephyr Modem Pipe | Transport-independent asynchronous byte-stream interface |
-| Zephyr Modem UART Backend | Bridge Pipe to the virtual asynchronous UART |
-| Network Manager | IP-interface selection, DHCP and network state; Ethernet remains the current data plane |
+There are two independent logical paths on the same USB device:
 
-The AT Client must not assume USB-specific details. Modem Manager owns the underlying transport and will arbitrate manual and automatic commands later. Modem Chat is a native Zephyr consumer of Modem Pipe, not a replacement for the Pipe itself.
+- **Control plane:** Shell → Modem Manager → AT Client → Modem Pipe → UART backend → Vendor Serial → Telit AT interface.
+- **Data plane:** TCP/MQTT/HTTP/socket services → Zephyr network stack → CDC-ECM Ethernet interface → Telit modem → cellular network.
 
-## 2. Source layout and build
+ECM traffic does not pass through the AT Client or the Modem Pipe. The application does not implement a separate cellular TCP/IP stack and does not need PPP or modem-specific TCP socket AT commands for this data path.
+
+## 2. Telit USB composition and class ownership
+
+The tested modem is LE910C4-WWX with ThreadX firmware `M0F.503008`. The development session observed `#USBCFG: 0,1` (PID `1031`) and `#USBCFG: 1,1` (PID `1033`). The latter is the ECM composition used here. Do not change to an unrelated USB mode merely to enable networking.
+
+| Interface (PID 1033) | Class/subclass/protocol | Function | Endpoints / ownership |
+|---|---|---|---|
+| 0 | FF/FF/30 | DIAG | Not claimed by our AT path |
+| 1 | FF/FF/FF | Primary AT | Interrupt IN `0x82`, bulk IN `0x83`, bulk OUT `0x02`; Vendor Serial |
+| 2 | FF/FE/FF | Secondary modem port | Interrupt IN `0x84`, bulk IN `0x85`, bulk OUT `0x03`; not claimed |
+| 3 | 02/06/00 | ECM communication | Interrupt IN `0x86`; CDC-ECM notifications |
+| 4 | 0A/00/00 (data class; verify exact subclass/protocol on other firmware) | ECM data | Alt 0 inactive; alt 1 bulk IN `0x87`, OUT `0x04`, MPS 64 |
+
+The ECM IAD groups interfaces 3 and 4 and reports class/subclass/protocol `02/00/00` instead of the standard ECM subclass `06` at IAD level. Interface 3 itself advertises ECM subclass `06`. Device VID is `0x1BC7`. Endpoint discovery remains descriptor-driven.
+
+![Telit USB interfaces](assets/usb_host/telit_interfaces.svg)
+
+## 3. Application source layout and build
 
 ```text
 include/
-├── modem_manager.h
-└── at_client.h
+├── at_client.h
+└── modem_manager.h
 src/
-├── connectivity/
-│   └── cellular/
-│       ├── modem_manager.c
-│       └── at_client.c
-├── shell/
-│   ├── shell_config.c
-│   └── shell_modem.c
+├── connectivity/cellular/
+│   ├── modem_manager.c
+│   └── at_client.c
+├── shell/shell_modem.c
+├── network/network_manager.c
 └── main.c
 ```
 
-Public headers remain in the existing `include/` directory. The prior empty `src/connectivity/cellular.c` is superseded by this grouped layout. Future Wi-Fi and Bluetooth directories are not required yet.
+`CONFIG_APP_MODEM_MANAGER` builds the lifecycle and AT code. Shell integration is conditional on `CONFIG_SHELL`; the direct AT alias wrapper also requires `CONFIG_SHELL_ALIASES`. The application invokes `modem_manager_init()` conditionally from `main()` and continues initializing normal services without waiting for USB enumeration.
 
-`CONFIG_APP_MODEM_MANAGER` enables both cellular source files. The Shell adapter is built when `CONFIG_SHELL` is enabled. `main()` invokes `modem_manager_init()` conditionally; a reported failure does not stop existing services. This API starts a worker and does not guarantee eventual USB initialization success.
+Relevant configuration (not a replacement for the full `prj.conf`):
 
 ```ini
 CONFIG_APP_MODEM_MANAGER=y
@@ -51,48 +72,55 @@ CONFIG_MODEM_PIPE=y
 CONFIG_MODEM_BACKEND_UART=y
 CONFIG_MODEM_BACKEND_UART_ASYNC=y
 CONFIG_UART_ASYNC_API=y
+CONFIG_SHELL=y
+CONFIG_SHELL_ALIASES=y
+CONFIG_USBH_CDC_ECM_CLASS=y
+CONFIG_USBH_CDC_ECM_INSTANCES_COUNT=1
+CONFIG_USBH_CDC_ECM_RX_PIPELINE_DEPTH=1
+CONFIG_USBH_CDC_ECM_TX_PIPELINE_DEPTH=1
+CONFIG_NET_IF_MAX_IPV4_COUNT=2
+CONFIG_NET_PKT_RX_COUNT=16
+CONFIG_NET_BUF_RX_COUNT=128
+CONFIG_USBH_LOG_LEVEL_INF=y
+CONFIG_USBH_CDC_ECM_LOG_LEVEL_INF=y
 ```
 
-Keep `CONFIG_SHELL=y` and `CONFIG_SHELL_BACKEND_SERIAL=y`. The previous standalone bridge used `CONFIG_UART_PIPE` and `zephyr,uart-pipe`; neither is required by the integrated code. The PG6 VBUS overlay is already in the application.
+The reviewed configuration uses 128-byte fixed network buffer fragments (generated `.config`), not 128-byte Ethernet frames. The network stack can chain fragments to form a full packet.
 
-## 3. Startup and execution contexts
+## 4. Modem Manager and AT Client
 
-![Modem startup](assets/cellular_modem_integration/startup.svg)
+### 4.1. Lifecycle
 
-The prepared worker uses a 3072-byte stack and preemptive priority 7. These are initial values, not measured requirements. It checks `usbh_vs_0`, initializes/enables USB Host, sleeps for 3000 ms to reproduce POC timing, constructs a UART backend with 128-byte RX and TX buffers, attaches the AT Client and opens the pipe with a 100 ms timeout. Only this worker waits; the application main thread does not wait for enumeration. `device_is_ready()` confirms the virtual UART device is initialized, not that a physical modem is attached. A fixed delay is not a robust enumeration mechanism.
+![Modem lifecycle](assets/cellular_modem_integration/startup.svg)
 
-If initialization fails, the current worker logs the error and exits. Its `started` flag prevents a second start; recovery is not implemented. `at_client_is_ready()` reports Pipe OPENED/CLOSED events, not SIM or cellular registration, nor definitive physical USB availability.
-
-### 3.1. API contract
-
-| API | Current behavior |
+| State | Action |
 |---|---|
-| `modem_manager_init()` | Launch worker once; return without waiting for hardware |
-| `modem_manager_is_ready()` | Delegate to AT Client pipe-open flag |
-| `modem_manager_send_at()` | Delegate command submission with receive callback |
-| `at_client_attach()` | Register sole pipe event callback before opening |
-| `at_client_send()` | Validate and submit command bytes plus CR; return immediately after submission |
-| `at_client_rx_loop()` | Wait on receive semaphore and drain available data in worker context |
+| INIT | Bind `usbh_vs_0`, initialize/enable USB Host, initialize UART backend, attach AT Client |
+| WAIT_CONNECTION | Try `modem_pipe_open_async()`; retry after 1000 ms until pipe open |
+| READY | Wait on RX semaphore and drain available modem data; return to WAIT_CONNECTION on pipe closure |
+| ERROR | Attempt host disable/shutdown, wait 500 ms and return to INIT; retry shutdown on failure |
 
-## 4. Manual command and receive path
+The worker is preemptive priority 7 with a 3072-byte stack. UART backend RX is 1024 bytes (raised from 128 to accommodate longer responses); TX is 128 bytes. The AT Client uses separate 128-byte command and receive chunks. These are current configured values, not minimum proven capacities.
 
-![AT command sequence](assets/cellular_modem_integration/at_sequence.svg)
+The pipe's OPENED/CLOSED state is tracked atomically. `modem_manager_is_ready()` means the AT pipe is open; it does not imply SIM readiness, cellular registration, APN activation, ECM carrier or Internet connectivity. Host controller readiness likewise does not imply a modem is physically attached.
 
-The current Shell command is registered with `SHELL_CMD_ARG_REGISTER(modem, ..., 1, SHELL_OPT_ARG_RAW)`. Its raw argument preserves the original AT parameter quoting. `modem` alone reports pipe readiness; `modem AT+CGMR` sends the AT string.
+### 4.2. Manual AT path
 
-The AT Client rejects an empty command or embedded CR/LF and accepts up to 127 bytes before appending CR into a 128-byte TX array. It uses a non-waiting mutex during submission and stores the receive callback under a spinlock before transmitting. A positive short write returns `-EIO`, zero returns `-EAGAIN`, and negative errors propagate. It does not guarantee that a short write had no effect on the modem. Do not blindly retry a command that may have been partially sent. Successful submission does not mean a final `OK` has arrived.
+![Manual AT sequence](assets/cellular_modem_integration/at_sequence.svg)
 
-The Pipe callback sets an atomic open flag or signals a binary receive semaphore. The worker waits without polling, drains `modem_pipe_receive()` in 128-byte chunks and invokes the registered receiver outside the spinlock. `shell_modem.c` accumulates lines into a 256-byte buffer, displays non-empty lines via `shell_print()` and flushes long lines in chunks. Output is formatted text, not a byte-perfect transparent UART bridge. Incoming data without a registered receiver is not displayed. The receiver persists after the first command; URCs may be printed through that receiver.
+`at_client_send()` validates the command, rejects CR/LF within the command, accepts at most 127 bytes, appends one CR and calls `modem_pipe_transmit()` once. A non-waiting mutex protects submission; a spinlock protects the callback/context pair. Short writes return an error and are not blindly retransmitted. Submission success is not a final modem `OK`.
 
-The current mutex serializes submissions only, not complete AT transactions. Send one command at a time and wait for final response manually. No response timeout, response parser, automatic retry, or transaction arbitration exists yet. No application `k_msgq` is introduced. TX/RX memory use and worker stack headroom require target measurement.
+The pipe event callback only sets flags or signals a binary semaphore. The modem worker waits without busy polling, drains available bytes, and invokes the receive callback outside the spinlock. The shell assembles response lines in a 256-byte buffer and prints long lines in chunks. The current implementation supports one manual command at a time; it has no full AT transaction parser, final-result timeout, automatic command retry or URC dispatcher. The last receiver can also display subsequent unsolicited data.
 
-## 5. Proposed direct AT routing
+### 4.3. Direct AT syntax
 
-![Proposed terminal routing](assets/cellular_modem_integration/shell_routing.svg)
+![Shell routing](assets/cellular_modem_integration/shell_routing.svg)
 
-Desired usage (not implemented yet):
+The existing shell remains in control of the console. `shell_modem.c` registers a raw-argument `modem` command. The GNU linker option `-Wl,--wrap=z_shell_expand_alias` routes uppercase lines beginning with `AT` by prepending `modem ` before normal dispatch. Nonmatching input is passed to the original alias function. The wrapper checks command-buffer capacity and does not require editing Zephyr shell core files.
 
 ```text
+uart:~$ modem
+Modem pipe: READY
 uart:~$ AT
 OK
 uart:~$ AT+CGMR
@@ -101,39 +129,143 @@ OK
 uart:~$ AT#USBCFG?
 #USBCFG: 1,1
 OK
-uart:~$ config get mqtt_client keepalive_sec
-120
 ```
 
-The example modem values were observed in the earlier POC; the direct Shell syntax itself has not been tested. The desired router distinguishes a complete AT command line from native Shell commands. For a recognized AT line, preserve its bytes (including quotes and spaces) and forward it through `modem_manager_send_at()`. Append one CR only. Other commands must retain standard Shell editing, parsing, history, help, completion and dispatch. Keep `modem` for lifecycle/status operations if needed.
+The explicit `modem AT+CGMR` syntax remains available. These are representative command examples, not a new transcript of the final build. Quoted raw parameters are retained by the shell argument handling. The wrapper is linked only when Modem Manager, Shell and Shell Aliases are enabled, and its C implementation is guarded by `CONFIG_SHELL_ALIASES`. This is a dependency on an internal Zephyr symbol, so revalidate on version upgrades.
 
-The Zephyr Shell resolves registered command names; registering `AT` alone cannot catch arbitrary `AT+...` and `AT#...` commands. The documented `shell_set_bypass()` delivers raw input instead of normal Shell handling, so persistent bypass would disable normal commands unless they are reimplemented. A separate AT session with bypass and an explicit exit is a supported alternative, but not the requested seamless single prompt. Verify the v4.5.0 Shell implementation for a pre-tokenization interception point; if a small local Shell patch is required, isolate and document it. Do not assume a public unknown-command or prefix hook exists. A possible compatibility option is to keep the current `modem AT...` raw command until the router is tested. No Shell core edits are part of the current integration package.
+## 5. USB Vendor Specific Serial driver
 
-Reference: [Zephyr Shell API](https://docs.zephyrproject.org/latest/doxygen/html/group__shell__api.html) and [Shell documentation](https://docs.zephyrproject.org/latest/services/shell/index.html).
+Imported class: `subsys/usb/host/class/usbh_vendor_serial.c`. It presents the USB bulk endpoints through the asynchronous UART API rather than CDC-ACM.
 
-## 6. Test procedure and acceptance
+### 5.1. Local changes
 
-1. Connect the powered modem EVB to the NUCLEO USB USER host connector; use ST-LINK VCOM for the existing Shell.
-2. Pristine Build on `nucleo_h563zi` using SDK 1.0.1; inspect build configuration and RAM/flash usage. Flash and reset.
-3. Confirm normal startup, USB enumeration, correct claimed VID/PID/interface and Pipe opening. A log saying “Manual AT client ready” is not sufficient on its own.
-4. Test the **current** syntax: `modem`, `modem AT`, `modem AT+CGMR`, `modem AT#USBCFG?`, `modem AT+CSQ`; wait for each final response. Try an invalid AT command and verify `ERROR`.
-5. Check existing Shell `config`/`net` commands, DHCP, web GET/PUT, NVS restoration, TCP/MQTT on reachable servers. Test quoted AT parameters with a known safe query or test command, not an unintended configuration change.
-6. After implementing the proposed router, repeat AT tests without the prefix; verify ordinary Shell commands and quoted/raw input. Test line-length rejection, modem-not-ready and short submission errors.
-7. Test disconnect/reconnect and late attachment only when recovery support is implemented; do not claim success from a reset-only recovery.
+| Change | Reason |
+|---|---|
+| VID/PID filters for `1BC7:1031` and `1BC7:1033`, FF/FF/FF | Match tested Telit AT interfaces |
+| Restrict these Telit devices to interface 1 | Avoid selecting DIAG or the secondary port |
+| Preserve original generic vendor class filter | Retain original matching behavior for other supported devices |
+| Replace obsolete `usbh_xfer_free()` calls with `uhc_xfer_unref()` | Compatibility with the target host API |
+| Report failed `submit_rx()` resubmission | Do not silently hide failure; does not itself recover RX |
 
-## 7. Roadmap
+The driver uses `find_bulk_endpoints()`, `submit_rx()`, `submit_tx()`, `rx_cb()` and `tx_cb()` to bridge USB transfers to UART events. The application uses the native UART modem backend. Data movement within this class is not zero-copy: received bytes are copied into UART buffers, and transmit bytes into a USB buffer.
 
-| Stage | Scope | State |
+Known risks in the imported implementation: successful zero-length RX may not re-arm the transfer, RX disable and TX abort do not explicitly cancel the outstanding USB transfer, and reconnect can expose stale callbacks. These were identified during review but not changed without targeted validation.
+
+## 6. CDC-ECM host class integration
+
+### 6.1. Import sequence
+
+From [PR #100289](https://github.com/zephyrproject-rtos/zephyr/pull/100289), three commits were cherry-picked into `feature/usb-host`:
+
+| Source commit | Local commit | Role |
 |---|---|---|
-| USB Host and vendor class | Local driver integration | Transferred, target validation pending |
-| Manual AT Client | Pipe and Shell path | Source prepared |
-| Direct AT router | Transparent command-line routing with ordinary Shell retained | Proposed |
-| Modem Chat | Script execution, response matching, URCs | Planned |
-| Lifecycle | Attachment, SIM, registration, APN, timeout/retry and recovery | Planned |
-| CDC-ECM | Separate USB network interface, link and IP setup | Planned |
-| Network Manager | Ethernet/cellular policy and interface switching | Planned |
-| Secondary port/GNSS | NMEA routing where supported | Planned |
+| `52aea71cff6` | `978a90ef13a` | USB string descriptor request helpers |
+| `54b5d04427d` | `11a85577446` | CDC notification structures |
+| `764cd564af0` | `7575a57773b` | CDC-ECM host class implementation and integration |
 
-Modem Chat and manual AT must not independently attach consumers to the same Pipe at the same time. Use explicit exclusive ownership or a single unified command dispatcher; alternatively, a separate validated AT interface may provide independent access. The one-write AT workaround must be checked against Chat's transmit behavior. CDC-ECM requires its own host class driver, module-side activation and network interface integration; changing `#USBCFG` alone does not create a usable IP interface. PPP remains a possible fallback, not the current design.
+The main driver is `subsys/usb/host/class/usbh_cdc_ecm.c`. The imports include prerequisites and build/configuration support; they are not just a copied C file. Exact imported file inventory can be obtained with `git diff --name-status fc5c4f7767c 7575a57773b` in the Zephyr repository.
 
-**Evidence boundary:** This chapter describes the supplied initial integration ZIP, the previously observed AT POC and proposed next steps separately. No integrated USB hardware test or direct AT routing test has been reported at this revision.
+### 6.2. Telit compatibility changes in the driver
+
+| Area / function | Original behavior | Current local behavior |
+|---|---|---|
+| `cdc_ecm_filters[]` | Standard CDC ECM code triple | Preserve standard match; add VID/PID-specific `1BC7:1033`, 02/00/00 IAD match |
+| `eth_api` | `DEVICE_API(ethernet, eth_api)` | `static const struct ethernet_api eth_api` for target API compatibility |
+| `set_multicast_filters()` | Multicast request failure can abort setup | On `-EPIPE`, select all-multicast and clear selective multicast; retain warning |
+| `usbh_cdc_ecm_probe()` | Reject descriptor maximum above normal frame limit | Accept maximum up to 16384-byte RX capacity |
+| `forward_received_pkt()` | Attach USB buffer to network packet (zero-copy) | Validate frame bounds, allocate native network packet, copy and forward |
+| `bulk_in_req_cb()` | Detach forwarded buffer, allocate replacement | Reset and reuse the transfer's own RX buffer |
+| `USBH_CDC_ECM_DEVICE_DEFINE` | RX pool count = pipeline depth + network RX packet count | RX pool count = pipeline depth, size = 16384 bytes |
+| `parse_notifications()` | Existing carrier handling | Preserve handling; retain UP/DOWN state logs |
+
+The multicast fallback applies to an ECM request that stalls, not solely a Telit VID/PID. It can therefore affect other devices; general-device compatibility has not been verified. The IAD workaround is scoped to the tested Telit VID/PID.
+
+### 6.3. RX buffer ownership and zero-copy trade-off
+
+![ECM receive ownership](assets/cellular_modem_integration/ecm_rx.svg)
+
+The modem advertises `wMaxSegmentSize = 16384`, while Zephyr exposes MTU 1500. The original ECM driver rejected the advertised maximum and provisioned a zero-copy buffer pool sized for Ethernet frames. Its successful RX path used `net_pkt_append_buffer(pkt, buf)` and transferred the USB buffer to the network stack. It then detached that buffer from the USB transfer and allocated a replacement.
+
+At RX pipeline depth 1 and `CONFIG_NET_PKT_RX_COUNT=16`, the original count is 17. Enlarging every buffer to 16 KiB would exceed the MCU's 256 KiB SRAM before accounting for anything else.
+
+| RX pool design | Data bytes (excluding overhead and other pools) |
+|---|---:|
+| Original, 17 × 1514 | 25,138 B (24.55 KiB) |
+| Original count with 16 KiB per buffer | 278,528 B (272 KiB) |
+| Current, 1 × 16 KiB | 16,384 B (16 KiB) |
+
+The current implementation keeps the large USB buffer in the transfer and copies each valid Ethernet frame to standard network fragments:
+
+```c
+pkt = net_pkt_rx_alloc_with_buffer(host_data->iface, buf->len,
+                                   AF_UNSPEC, 0, K_NO_WAIT);
+/* Check allocation before proceeding. */
+ret = net_pkt_write(pkt, buf->data, buf->len);
+/* Check write result, then submit to the network stack. */
+ret = net_recv_data(host_data->iface, pkt);
+```
+
+On allocation/write/forward failure, the relevant network packet is released as needed; the USB buffer remains transfer-owned. The completion callback resets and re-enqueues the USB buffer, provided the transfer remains active. The driver drops frames shorter than an Ethernet header or larger than the device's advertised maximum or `NET_ETH_MAX_FRAME_SIZE`. The TX pool retains the standard Ethernet frame capacity.
+
+This avoids a 17-buffer large USB pool but introduces copying and a dependency on availability of native network buffers. It does **not** implement jumbo frames or aggregated Ethernet frame parsing. Whether a smaller USB transfer buffer is sufficient for this modem has not been proven. Throughput, queue pressure, long-running ownership and hotplug behavior require regression testing. Do not describe this as the only possible solution or a proven performance improvement.
+
+### 6.4. TX and link handling
+
+The Ethernet API provides interface initialization, start/stop, capabilities, configuration and send. The TX path copies a network packet to a USB buffer and submits it on bulk OUT endpoint `0x04`; the existing ZLP path terminates transfers whose nonzero length is a multiple of endpoint MPS when required. The STM32 HAL correction in Chapter 12 ensures the PID follows the OUT toggle between packets. ECM network connection notifications control carrier state. Link UP alone does not configure IPv4 or select a route.
+
+## 7. Native networking and operation
+
+![Network interfaces](assets/cellular_modem_integration/network_path.svg)
+
+On the observed target boot, the onboard Ethernet is `eth0` (interface 1); ECM is `eth1` (interface 2), device `usbh_cdc_ecm_eth0`. Interface numbers are runtime observations, not portable constants. The existing Network Manager starts DHCP for its current interface; it does not yet automatically configure/select the new cellular interface.
+
+Representative manual procedure for the observed interface layout:
+
+```text
+net iface
+net dhcpv4 client start 2
+net iface
+net iface default 2
+```
+
+Use the interface number reported by `net iface`. Start DHCP only when appropriate; changing the default interface changes route selection. Verify link, address, gateway, DNS and application destinations separately. The latest supplied boot shows ECM carrier UP, DHCP initially disabled on interface 2, and the default interface still 1. Manual DHCP then succeeds on the first attempt:
+
+| ECM parameter | Observed value |
+|---|---|
+| IPv4 | 192.168.225.20/24 |
+| Gateway / DHCP server | 192.168.225.1 |
+| Lease / renewal | 43200 s / 21600 s |
+| MTU | 1500 |
+| Advertised maximum segment | 16384 bytes |
+| Carrier | ON |
+
+The supplied post-DHCP output still reports default interface 1. This is a snapshot of configuration, not a diagnosis of the current MQTT problem. MQTT and TCP services read persistent configuration restored from NVS, which can override the default JSON values (including broker host and destination). The source default broker was changed from `test.mosquitto.org` to `broker.emqx.io`; the actual active broker must be checked from runtime configuration.
+
+## 8. Validation evidence and remaining work
+
+| Test | Evidence / status |
+|---|---|
+| USB enumeration, AT and ECM class binding | Observed (PID 1033, interfaces 1 and 3) |
+| Manual AT responses including long response | Observed in development session |
+| ECM carrier transitions | DOWN then UP observed |
+| DHCP on ECM | Bound, first attempt in supplied latest log |
+| External ICMP / DNS / TCP connection | Successful examples observed after HAL fix; not universal coverage |
+| MQTT publish calls | Earlier supplied log reports GNSS and sensor publish; subscriber delivery not established |
+| MQTT after latest reboot | No received message reported; unresolved |
+| Application TCP destination | Earlier timeout `-116`; end-to-end service not validated |
+| Final cleaned image | Source reviewed; final build/flash identity not independently established |
+| Repeated disconnect/reconnect, partial NAK, throughput | Pending |
+| Ethernet/HTTP GET and PUT/NVS regression | Final regression pending |
+
+Earlier per-packet ECM logs reflect a debug image and must not be treated as a new failure of log cleanup without matching source/build evidence. The latest boot excerpt shows state logs and no packet-by-packet trace in the shown interval. Do not equate a local MQTT publish log with broker or subscriber delivery.
+
+## 9. Roadmap
+
+1. Verify the cleaned build, active configuration and end-to-end network services; preserve current source before further changes.
+2. Add event-driven DHCP and route policy for Ethernet and cellular interfaces in Network Manager, including loss/recovery handling.
+3. Add automatic modem initialization, SIM/APN/registration checks and a unified AT transaction dispatcher; Modem Chat is a candidate, not a second simultaneous Pipe consumer.
+4. Address confirmed Vendor Serial lifecycle and UHC retry defects with targeted regression tests.
+5. Measure stack/RAM and throughput; reconsider the ECM RX strategy only with evidence of modem framing behavior.
+6. Preserve dependency revisions and export reproducible patches after validation; keep documentation aligned with implemented behavior.
+
+**References:** [Chapter 12 — USB Host](12_usb_host.md), local application and driver diffs, reviewed ECM source, runtime enumeration/DHCP and earlier development logs. This chapter does not claim independent testing of the final working tree or an MQTT root-cause analysis.

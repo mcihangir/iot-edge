@@ -35,7 +35,7 @@ bool at_client_is_ready(void);
 int at_client_send(const char *command, at_client_rx_cb_t callback,
                    void *user_data);
 
-/** @brief Process receive events in the dedicated modem thread. Never returns. */
+/** @brief Wait for an RX event and process available modem data. */
 void at_client_process_rx(void);
 
 #endif /* APP_AT_CLIENT_H_ */

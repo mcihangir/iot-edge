@@ -28,7 +28,7 @@
     },
     "mqtt_client": {
         "enabled": true,
-        "host": "test.mosquitto.org",
+        "host": "broker.emqx.io",
         "port": 1883,
         "client_id": "iot-edge-h563zi-test-8f31",
         "publish_topic": "iot-edge/h563zi-test-8f31/telemetry",

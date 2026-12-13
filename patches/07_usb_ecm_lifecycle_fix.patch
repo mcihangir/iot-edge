@@ -1,0 +1,30 @@
+diff --git a/subsys/usb/host/class/usbh_cdc_ecm.c b/subsys/usb/host/class/usbh_cdc_ecm.c
+--- a/subsys/usb/host/class/usbh_cdc_ecm.c
++++ b/subsys/usb/host/class/usbh_cdc_ecm.c
+@@ -978,10 +978,14 @@ static int interrupt_in_req_cb(struct usb_device *const udev, struct uhc_transfe
+ 
+ 	return ret;
+ 
+-release:
+-	free_xfer(xfer);
++	release:
++		if (host_data->comm_in_xfer == xfer) {
++			host_data->comm_in_xfer = NULL;
++		}
+ 
+-	return ret;
++		free_xfer(xfer);
++
++		return ret;
+ }
+ 
+ /*
+@@ -1195,6 +1199,8 @@ static int bulk_in_req_cb(struct usb_device *const udev, struct uhc_transfer *co
+ 	return ret;
+ 
+ release:
++	bulk_in_xfer_detach(host_data, xfer);
++
+ 	free_xfer(xfer);
+ 
+ 	return ret;

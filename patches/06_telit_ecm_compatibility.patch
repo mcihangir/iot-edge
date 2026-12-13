@@ -1,0 +1,243 @@
+diff --git a/subsys/usb/host/class/usbh_cdc_ecm.c b/subsys/usb/host/class/usbh_cdc_ecm.c
+--- a/subsys/usb/host/class/usbh_cdc_ecm.c
++++ b/subsys/usb/host/class/usbh_cdc_ecm.c
+@@ -23,6 +23,7 @@ LOG_MODULE_REGISTER(usbh_cdc_ecm, CONFIG_USBH_CDC_ECM_LOG_LEVEL);
+  * list up to 126 entries, but real functions advertise only a handful, and the request buffer
+  * is sized for this many, so a single control request returns at most that.
+  */
++#define CDC_ECM_RX_BUF_SIZE 16384U
+ #define CDC_ECM_MAX_SUPPORTED_LANGID_COUNT 8
+ #define CDC_ECM_MAC_ADDR_CHARS             (NET_ETH_ADDR_LEN * 2)
+ #define CDC_ECM_TX_TIMEOUT                 K_MSEC(10)
+@@ -742,8 +743,23 @@ static int set_multicast_filters(struct cdc_ecm_host_data *const host_data)
+ 				     SET_ETHERNET_MULTICAST_FILTERS, ctx.count,
+ 				     host_data->desc.comm.iface->bInterfaceNumber,
+ 				     ctx.count * NET_ETH_ADDR_LEN, ctx.count > 0 ? ctx.buf : NULL);
++		if (ret == -EPIPE) {
++			LOG_WRN("Multicast filter request stalled, using all-multicast");
++
++			ret = set_packet_filter(host_data,
++									PACKET_TYPE_ALL_MULTICAST, true);
++
++			if (ret == 0) {
++				ret = set_packet_filter(host_data,
++										PACKET_TYPE_MULTICAST, false);
++			}
++
++			goto done;
++		}
++
+ 		if (ret != 0) {
+-			LOG_ERR("Failed to set multicast filters (count=%u): %d", ctx.count, ret);
++			LOG_ERR("Failed to set multicast filters (count=%u): %d",
++					ctx.count, ret);
+ 			goto done;
+ 		}
+ 
+@@ -857,11 +873,14 @@ static void parse_notifications(const struct cdc_ecm_host_data *const host_data,
+ 
+ 		switch (sys_le16_to_cpu(notif->wValue)) {
+ 		case 0x01:
++			LOG_INF("ECM network connection UP");
+ 			net_eth_carrier_on(host_data->iface);
+ 			break;
++
+ 		case 0x00:
++			LOG_INF("ECM network connection DOWN");
+ 			net_eth_carrier_off(host_data->iface);
+-			break;
++			break;		
+ 		default:
+ 			LOG_WRN("Unknown CDC Network Connection value 0x%04x",
+ 				sys_le16_to_cpu(notif->wValue));
+@@ -1040,41 +1059,52 @@ static int start_bulk_in_xfer(struct cdc_ecm_host_data *const host_data)
+ 	return 0;
+ }
+ 
+-static int forward_received_pkt(const struct cdc_ecm_host_data *const host_data,
+-				struct net_buf *const buf)
++static int forward_received_pkt(
++    const struct cdc_ecm_host_data *const host_data,
++    struct net_buf *const buf)
+ {
+-	uint16_t max_segment_size;
+-	struct net_pkt *pkt;
+-	int ret;
+-
+-	max_segment_size = sys_le16_to_cpu(host_data->desc.comm.cdc_ecm->wMaxSegmentSize);
+-
+-	if (buf->len > max_segment_size) {
+-		LOG_WRN("Dropped received data (length %u exceeds device wMaxSegmentSize %u)",
+-			buf->len, max_segment_size);
+-		return -EINVAL;
+-	}
+-
+-	pkt = net_pkt_rx_alloc(K_NO_WAIT);
+-	if (pkt == NULL) {
+-		return -ENOMEM;
+-	}
+-
+-	/*
+-	 * On success the stack owns the packet and the buffer. On failure the buffer is
+-	 * detached first, so the caller can reset and reuse it for the next transfer.
+-	 */
+-	net_pkt_append_buffer(pkt, buf);
+-
+-	ret = net_recv_data(host_data->iface, pkt);
+-	if (ret != 0) {
+-		pkt->buffer = NULL;
+-		net_pkt_cursor_init(pkt);
+-		net_pkt_unref(pkt);
+-		return ret;
+-	}
+-
+-	return 0;
++    uint16_t max_segment_size;
++    struct net_pkt *pkt;
++    int ret;
++
++    max_segment_size = sys_le16_to_cpu(
++        host_data->desc.comm.cdc_ecm->wMaxSegmentSize);
++
++    if (buf->len < sizeof(struct net_eth_hdr)) {
++        return -EINVAL;
++    }
++
++    if (buf->len > max_segment_size ||
++        buf->len > NET_ETH_MAX_FRAME_SIZE) {
++        LOG_WRN("Dropped oversized Ethernet frame: %u bytes",
++                buf->len);
++        return -EMSGSIZE;
++    }
++
++    pkt = net_pkt_rx_alloc_with_buffer(
++        host_data->iface,
++        buf->len,
++        AF_UNSPEC,
++        0,
++        K_NO_WAIT);
++
++    if (pkt == NULL) {
++        return -ENOMEM;
++    }
++
++    ret = net_pkt_write(pkt, buf->data, buf->len);
++    if (ret != 0) {
++        net_pkt_unref(pkt);
++        return ret;
++    }
++
++    ret = net_recv_data(host_data->iface, pkt);
++    if (ret != 0) {
++        net_pkt_unref(pkt);
++        return ret;
++    }
++
++    return 0;
+ }
+ 
+ /*
+@@ -1140,32 +1170,16 @@ static int bulk_in_req_cb(struct usb_device *const udev, struct uhc_transfer *co
+ 		goto release;
+ 	}
+ 
+-	if (xfer->err != 0 || forward_received_pkt(host_data, buf) != 0) {
+-		net_buf_reset(buf);
+-	} else {
+-		/* The buffer went to the stack: detach it and allocate a replacement. */
+-		xfer->buf = NULL;
+-
+-		buf = net_buf_alloc(host_data->rx_pool, K_NO_WAIT);
+-		if (buf == NULL) {
+-			/* Not re-armed, so no completion follows: detach and release. */
+-			LOG_ERR("Failed to allocate new buffer for bulk IN transfer %u",
+-				slot->index);
+-			bulk_in_xfer_detach(host_data, xfer);
+-			ret = -ENOMEM;
+-			goto release;
+-		}
++	if (xfer->err == 0) {
++		int rx_ret = forward_received_pkt(host_data, buf);
+ 
+-		ret = usbh_xfer_buf_add(udev, xfer, buf);
+-		if (ret != 0) {
+-			LOG_ERR("Failed to add buffer to bulk IN transfer %u: %d", slot->index,
+-				ret);
+-			bulk_in_xfer_detach(host_data, xfer);
+-			net_buf_unref(buf);
+-			goto release;
++		if (rx_ret != 0) {
++			LOG_DBG("Failed to forward RX packet: %d", rx_ret);
+ 		}
+ 	}
+ 
++	net_buf_reset(buf);
++
+ 	/* A completion can arrive after the teardown detached the transfer; do not re-arm. */
+ 	if (slot->xfer != xfer) {
+ 		goto release;
+@@ -1480,9 +1494,9 @@ static int usbh_cdc_ecm_probe(struct usbh_class_data *const c_data, struct usb_d
+ 	max_segment_size = sys_le16_to_cpu(comm->cdc_ecm->wMaxSegmentSize);
+ 	mc_filters = sys_le16_to_cpu(comm->cdc_ecm->wNumberMCFilters);
+ 
+-	if (max_segment_size > NET_ETH_MAX_FRAME_SIZE) {
++	if (max_segment_size > CDC_ECM_RX_BUF_SIZE) {
+ 		LOG_ERR("Device max segment size (%u) exceeds the supported limit (%u)",
+-			max_segment_size, NET_ETH_MAX_FRAME_SIZE);
++				max_segment_size, CDC_ECM_RX_BUF_SIZE);
+ 		ret = -ENOTSUP;
+ 		goto cleanup;
+ 	}
+@@ -1763,7 +1777,7 @@ static struct usbh_class_api usbh_cdc_ecm_api = {
+ 	.removed = usbh_cdc_ecm_removed,
+ };
+ 
+-static DEVICE_API(ethernet, eth_api) = {
++static const struct ethernet_api eth_api = {
+ 	.iface_api.init = eth_iface_init,
+ 	.start = eth_start,
+ 	.stop = eth_stop,
+@@ -1773,13 +1787,23 @@ static DEVICE_API(ethernet, eth_api) = {
+ };
+ 
+ static struct usbh_class_filter cdc_ecm_filters[] = {
+-	{
+-		.flags = USBH_CLASS_MATCH_CODE_TRIPLE,
+-		.class = USB_BCC_CDC_CONTROL,
+-		.sub = ECM_SUBCLASS,
+-		.proto = 0x00,
+-	},
+-	{0},
++    {
++        .flags = USBH_CLASS_MATCH_CODE_TRIPLE,
++        .class = USB_BCC_CDC_CONTROL,
++        .sub = ECM_SUBCLASS,
++        .proto = 0x00,
++    },
++    {
++        /* Telit LE910Cx ECM IAD compatibility */
++        .flags = USBH_CLASS_MATCH_VID_PID |
++                 USBH_CLASS_MATCH_CODE_TRIPLE,
++        .vid = 0x1BC7,
++        .pid = 0x1033,
++        .class = USB_BCC_CDC_CONTROL,
++        .sub = 0x00,
++        .proto = 0x00,
++    },
++    {0},
+ };
+ 
+ static int eth_net_device_init_fn(const struct device *dev)
+@@ -1801,9 +1825,9 @@ static int eth_net_device_init_fn(const struct device *dev)
+ #define USBH_CDC_ECM_DEVICE_DEFINE(x, _)                                                           \
+ 	USB_BUF_POOL_VAR_DEFINE(cdc_ecm_ctrl_pool_##x, CDC_ECM_CTRL_POOL_COUNT,                    \
+ 				CDC_ECM_CTRL_POOL_SIZE, 0, NULL);                                  \
+-	USB_BUF_POOL_DEFINE(cdc_ecm_rx_pool_##x,                                                   \
+-			    (CONFIG_USBH_CDC_ECM_RX_PIPELINE_DEPTH + CONFIG_NET_PKT_RX_COUNT),     \
+-			    NET_ETH_MAX_FRAME_SIZE, 0, NULL);                                      \
++	USB_BUF_POOL_DEFINE(cdc_ecm_rx_pool_##x,                     \
++		CONFIG_USBH_CDC_ECM_RX_PIPELINE_DEPTH,                  \
++		CDC_ECM_RX_BUF_SIZE, 0, NULL);                         \
+ 	USB_BUF_POOL_DEFINE(cdc_ecm_tx_pool_##x, CONFIG_USBH_CDC_ECM_TX_PIPELINE_DEPTH,            \
+ 			    NET_ETH_MAX_FRAME_SIZE, 0, NULL);                                      \
+                                                                                                    \

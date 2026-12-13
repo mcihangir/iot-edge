@@ -8,6 +8,8 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+
 #include <zephyr/shell/shell.h>
 
 #include "modem_manager.h"
@@ -34,6 +36,7 @@ static void modem_shell_rx(const uint8_t *data, size_t len, void *user_data)
         }
 
         response_line[response_len++] = (char)data[i];
+
         if (response_len == sizeof(response_line) - 1) {
             response_line[response_len] = '\0';
             shell_print(sh, "%s", response_line);
@@ -55,18 +58,22 @@ static int cmd_modem(const struct shell *sh, size_t argc, char **argv)
 
     /* The raw shell argument preserves AT parameter quotation marks. */
     ret = modem_manager_send_at(argv[1], modem_shell_rx, (void *)sh);
+
     if (ret < 0) {
         if (ret == -ENOTCONN) {
             shell_error(sh, "Modem pipe not ready");
         } else {
             shell_error(sh, "AT command submission failed: %d", ret);
         }
+
         return ret;
     }
 
     /* The modem response will be printed by the receive worker. */
     return 0;
 }
+
+#if defined(CONFIG_SHELL_ALIASES)
 
 extern int __real_z_shell_expand_alias(char *cmd_buf,
                                       size_t cmd_buf_size);
@@ -102,6 +109,8 @@ int __wrap_z_shell_expand_alias(char *cmd_buf,
     return __real_z_shell_expand_alias(cmd_buf,
                                        cmd_buf_size);
 }
+
+#endif /* CONFIG_SHELL_ALIASES */
 
 SHELL_CMD_ARG_REGISTER(modem, NULL,
                        "Show modem status or send an AT command: modem AT",

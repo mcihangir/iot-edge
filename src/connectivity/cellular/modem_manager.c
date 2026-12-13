@@ -24,11 +24,12 @@
 
 LOG_MODULE_REGISTER(modem_manager, CONFIG_APP_LOG_LEVEL);
 
-#define MODEM_UART_NAME       "usbh_vs_0"
-#define MODEM_UART_RX_SIZE    128
-#define MODEM_UART_TX_SIZE    128
-#define MODEM_STACK_SIZE      3072
-#define MODEM_PRIORITY        7
+
+#define MODEM_UART_NAME             "usbh_vs_0"
+#define MODEM_UART_RX_SIZE          1024
+#define MODEM_UART_TX_SIZE          128
+#define MODEM_STACK_SIZE            3072
+#define MODEM_PRIORITY              7
 #define MODEM_RECONNECT_INTERVAL_MS 1000
 #define MODEM_RECOVERY_INTERVAL_MS   500
 
