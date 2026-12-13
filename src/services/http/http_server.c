@@ -660,6 +660,8 @@ HTTP_RESOURCE_DEFINE(gnss_resource,
                          &resource_id##_detail)
 
 /* Configuration endpoints: independent buffers, shared implementation. */
+HTTP_CONFIG_RESOURCE_DEFINE(network_config, "/api/v1/config/network",
+                            "network", 512);
 HTTP_CONFIG_RESOURCE_DEFINE(telemetry_config, "/api/v1/config/telemetry",
                             "telemetry", 512);
 HTTP_CONFIG_RESOURCE_DEFINE(tcp_client_config, "/api/v1/config/tcp-client",

@@ -1,5 +1,19 @@
 {
     "version": 1,
+    "network": {
+        "ethernet": {
+            "enabled": true,
+            "priority": 1
+        },
+        "wifi": {
+            "enabled": false,
+            "priority": 2
+        },
+        "cellular": {
+            "enabled": true,
+            "priority": 3
+        }
+    },
     "telemetry": {
         "enabled": true,
         "gnss_interval_ms": 10000,

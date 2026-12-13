@@ -1,5 +1,8 @@
 # 11 — Persistent Configuration
 
+Network changes use `iot_edge/v1/network`. Existing keys remain unchanged. Missing network records leave the embedded network defaults in effect.
+
+
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
 **Date:** 2026-12-07  
 **Status:** Implemented; host simulation and STM32 target build, Shell save and reset/restore passed. Power-cycle and Web acceptance pending.
@@ -20,7 +23,7 @@ Key: `iot_edge/v1/tcp_client`
 {"enabled":true,"host":"10.134.104.208","port":50005,"connect_timeout_ms":5000,"reconnect_interval_ms":10000}
 ```
 
-If only TCP Client and MQTT Client have changed, only those two application keys exist. The other five services have no persistent record. An update to UDP adds its own key and does not rewrite the TCP or MQTT values. The Settings backend may independently maintain its own internal metadata and garbage collection.
+If only TCP Client and MQTT Client have changed, only those two application keys exist. The other six services have no persistent record. An update to UDP adds its own key and does not rewrite the TCP or MQTT values. The Settings backend may independently maintain its own internal metadata and garbage collection.
 
 | Service | Key suffix | After changing TCP and MQTT only |
 |---|---|---|

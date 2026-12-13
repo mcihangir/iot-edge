@@ -59,6 +59,13 @@ struct config_service {
 /* Central configuration service table */
 static const struct config_service config_services[] = {
     {
+        .id = CONFIG_NETWORK_POLICY,
+        .name = "network",
+        .offset = offsetof(struct app_config, network),
+        .size = sizeof(struct network_config),
+        .schema = &schema_config_network
+    },
+    {
         .id = CONFIG_TELEMETRY,
         .name = "telemetry",
         .offset = offsetof(struct app_config, telemetry),
@@ -141,6 +148,25 @@ static const struct config_service *config_find_by_id(enum config_id id)
 static int config_validate(enum config_id id, const void *data)
 {
     switch (id) {
+    case CONFIG_NETWORK_POLICY: {
+        const struct network_config *cfg = data;
+        const struct network_interface_config *links[] = {
+            &cfg->ethernet, &cfg->wifi, &cfg->cellular
+        };
+
+        for (size_t i = 0; i < ARRAY_SIZE(links); i++) {
+            if (links[i]->priority < 1 || links[i]->priority > 255) {
+                return -ERANGE;
+            }
+            for (size_t j = 0; j < i; j++) {
+                if (links[i]->enabled && links[j]->enabled && links[i]->priority == links[j]->priority) {
+                    return -EINVAL;
+                }
+            }
+        }
+        return 0;
+    }
+
     case CONFIG_TELEMETRY: {
         const struct telemetry_config *cfg = data;
 
@@ -413,6 +439,7 @@ BUILD_ASSERT(CONFIG_ID_COUNT <= 32,
  * @brief Temporary service configuration storage.
  */
 union config_buffer {
+    struct network_config network;
     struct telemetry_config telemetry;
     struct tcp_client_config tcp_client;
     struct tcp_server_config tcp_server;
@@ -507,66 +534,67 @@ static void config_load_persistent(void)
 }
 #endif /* CONFIG_APP_CONFIG_PERSISTENT */
 
-/**
- * @brief Find a configuration field by its name.
- *
- * @param[in] service Configuration service descriptor.
- * @param[in] name Configuration field name.
- *
- * @return Field descriptor or NULL if not found.
- */
-static const struct json_obj_descr *config_find_field(
-    const struct config_service *service,
-    const char *name)
+/** @brief Resolve a dotted path to a scalar and its service-relative offset. */
+static const struct json_obj_descr *config_find_field(const struct config_service *service, const char *name, size_t *offset)
 {
-    if (service == NULL || name == NULL) {
-        return NULL;
-    }
+    const struct json_obj_descr *fields = service->schema->fields;
+    size_t count = service->schema->field_count;
 
-    for (size_t i = 0; i < service->schema->field_count; i++) {
-        if (strcmp(service->schema->fields[i].field_name, name) == 0) {
-            return &service->schema->fields[i];
+    *offset = 0;
+    while (*name != '\0') {
+        const char *dot = strchr(name, '.');
+        size_t length = dot ? (size_t)(dot - name) : strlen(name);
+        size_t i;
+
+        for (i = 0; i < count; i++) {
+            if (strlen(fields[i].field_name) == length && strncmp(fields[i].field_name, name, length) == 0) {
+                break;
+            }
         }
+        if (i == count) {
+            return NULL;
+        }
+        *offset += fields[i].offset;
+        if (fields[i].type != JSON_TOK_OBJECT_START) {
+            return dot ? NULL : &fields[i];
+        }
+        if (!dot) {
+            return NULL;
+        }
+        name = dot + 1;
+        count = fields[i].object.sub_descr_len;
+        fields = fields[i].object.sub_descr;
     }
-
     return NULL;
 }
 
-/**
- * @brief Check whether service configuration values have changed.
- *
- * @param[in] descr Service configuration descriptor.
- * @param[in] current Current configuration data.
- * @param[in] updated Updated configuration data.
- *
- * @return true if configuration values differ, otherwise false.
- */
-static bool config_has_changed(const struct config_service *descr,
-                               const void *current,
-                               const void *updated)
+/** @brief Compare scalar values recursively, ignoring object padding. */
+static bool config_fields_changed(const struct json_obj_descr *fields, size_t count, const uint8_t *current, const uint8_t *updated)
 {
-    for (size_t i = 0; i < descr->schema->field_count; i++) {
-        const struct json_obj_descr *field =
-            &descr->schema->fields[i];
+    for (size_t i = 0; i < count; i++) {
+        const struct json_obj_descr *field = &fields[i];
+        const uint8_t *before = current + field->offset;
+        const uint8_t *after = updated + field->offset;
 
-        const void *old_value =
-            (const uint8_t *)current + field->offset;
-
-        const void *new_value =
-            (const uint8_t *)updated + field->offset;
-
-        if (field->type == JSON_TOK_STRING_BUF) {
-            if (strcmp(old_value, new_value) != 0) {
+        if (field->type == JSON_TOK_OBJECT_START) {
+            if (config_fields_changed(field->object.sub_descr, field->object.sub_descr_len, before, after)) {
                 return true;
             }
-        } else {
-            if (memcmp(old_value, new_value, field->field.size) != 0) {
+        } else if (field->type == JSON_TOK_STRING_BUF) {
+            if (strcmp((const char *)before, (const char *)after) != 0) {
                 return true;
             }
+        } else if (memcmp(before, after, field->field.size) != 0) {
+            return true;
         }
     }
-
     return false;
+}
+
+/** @brief Check service values before saving or publishing a change. */
+static bool config_has_changed(const struct config_service *descr, const void *current, const void *updated)
+{
+    return config_fields_changed(descr->schema->fields, descr->schema->field_count, current, updated);
 }
 
 #if defined(CONFIG_APP_CONFIG_PERSISTENT)
@@ -762,6 +790,7 @@ int config_get_field(const char *service,
 {
     const struct config_service *descr;
     const struct json_obj_descr *field_descr;
+    size_t field_offset;
     const void *data;
     int ret;
 
@@ -776,7 +805,7 @@ int config_get_field(const char *service,
         return -ENOENT;
     }
 
-    field_descr = config_find_field(descr, field);
+    field_descr = config_find_field(descr, field, &field_offset);
 
     if (field_descr == NULL) {
         return -ENOENT;
@@ -784,7 +813,7 @@ int config_get_field(const char *service,
 
     data = (const uint8_t *)&runtime_config +
            descr->offset +
-           field_descr->offset;
+           field_offset;
 
     k_mutex_lock(&config_mutex, K_FOREVER);
 
@@ -844,6 +873,7 @@ int config_set_field(const char *service,
 {
     const struct config_service *descr;
     const struct json_obj_descr *field_descr;
+    size_t field_offset;
     union config_buffer temporary;
     void *data;
     void *field_data;
@@ -859,7 +889,7 @@ int config_set_field(const char *service,
         return -ENOENT;
     }
 
-    field_descr = config_find_field(descr, field);
+    field_descr = config_find_field(descr, field, &field_offset);
 
     if (field_descr == NULL) {
         return -ENOENT;
@@ -875,7 +905,7 @@ int config_set_field(const char *service,
 
     memcpy(&temporary, data, descr->size);
 
-    field_data = (uint8_t *)&temporary + field_descr->offset;
+    field_data = (uint8_t *)&temporary + field_offset;
 
     switch (field_descr->type) {
     case JSON_TOK_TRUE:

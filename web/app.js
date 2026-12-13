@@ -60,8 +60,8 @@ function stateLine(parent,label,value) {
 
 /* One configuration registry; field names are the MCU JSON contract.
  * Missing or incompatible fields remain unavailable, never default to zero.
- * Seven configuration endpoints match the MCU configuration service table.
- * System, Network and I/O remain optional until supported by firmware.
+ * Eight configuration endpoints match the MCU configuration service table.
+ * System and I/O remain optional until supported by firmware.
  */
 const field = (key, label, type, options = {}) => ({key, label, type, ...options});
 const enabledField = () => field('enabled','Enable service','checkbox');
@@ -70,9 +70,17 @@ const numberField = (key,label,min,max,options={}) => field(key,label,'number',{
 const portField = label => numberField('port',label,1,65535);
 const reconnectField = () => numberField('reconnect_interval_ms','Reconnect interval (ms)',100,3600000);
 const intervalField = (key,label) => numberField(key,label,0,2147483.647,{scale:1000,step:0.001,hint:'0 = disabled; positive values = seconds.'});
+const networkLinks = [['ethernet','Ethernet'],['wifi','Wi-Fi'],['cellular','Cellular']];
 const schemas = {
     'System': {paths:['system'], fields:[field('device_name','Device name','text'),field('hostname','Hostname','text'),field('log_level','Log level','select',{choices:['error','warning','info','debug']})]},
-    'Network': {paths:['network'], fields:[field('interface','Interface','select',{choices:['eth0','wlan0','ppp0']}),field('dhcp','Enable DHCP','checkbox'),field('ip_address','IP address','text'),field('netmask','Subnet mask','text'),field('gateway','Gateway','text')]},
+    'Network': {
+        paths:['network'],
+        description:'Lower numbers take priority (1–255). Enabled interfaces need distinct priorities. This firmware stores the policy only. Automatic switching is pending.',
+        fields:networkLinks.flatMap(([key,label])=>[
+            field(key+'.enabled','Enable '+label,'checkbox'),
+            numberField(key+'.priority',label+' priority',1,255)
+        ])
+    },
     'Telemetry': {paths:['telemetry'], description:'Report intervals are independent of the transport. The master switch pauses all reports without changing their intervals.', fields:[field('enabled','Enable telemetry','checkbox'),intervalField('gnss_interval_ms','GNSS interval (s)'),intervalField('sensors_interval_ms','Sensors interval (s)'),intervalField('io_interval_ms','I/O interval (s)'),intervalField('system_interval_ms','System interval (s)')]},
     'TCP Client': {paths:['tcp-client'],fields:[enabledField(),textField('host','Server address',255),portField('Server port'),numberField('connect_timeout_ms','Connect timeout (ms)',100,60000),reconnectField()]},
     'TCP Server': {paths:['tcp-server'],fields:[enabledField(),textField('bind_address','Bind address',45),portField('Listen port'),numberField('max_clients','Maximum clients',1,10)]},
@@ -151,6 +159,35 @@ function valueFromInput(f,input){
     if(f.key==='url'&&(!/^https?:\/\/[^/?#]/.test(value)||/[ \t\r\n]/.test(value)))throw Error(f.label+': enter an http:// or https:// URL with a host and no whitespace.');
     return value;
 }
+// Keep dotted form keys local. The API accepts nested, partial objects.
+function formDataFor(page,data){
+    if(page!=='Network')return data;
+    const result={};
+    for(const [key] of networkLinks){
+        for(const name of ['enabled','priority']){
+            if(data[key] && own(data[key],name))result[key+'.'+name]=data[key][name];
+        }
+    }
+    return result;
+}
+
+function networkPatch(current,patch){
+    const next={...current,...patch}, used=new Set(), body={};
+    for(const [key] of networkLinks){
+        const priority=next[key+'.priority'];
+        if(next[key+'.enabled'] && priority!==undefined){
+            if(used.has(priority))throw Error('Enabled interfaces must have different priorities.');
+            used.add(priority);
+        }
+    }
+    for(const [path,value] of Object.entries(patch)){
+        const [key,name]=path.split('.');
+        if(!body[key])body[key]={};
+        body[key][name]=value;
+    }
+    return body;
+}
+
 async function showSettings(page,root,g,signal){
     const schema=schemas[page];
     const form=el('form',undefined,'panel settings');
@@ -222,7 +259,7 @@ async function showSettings(page,root,g,signal){
         busy=true;current=null;path=null;clearFields();sync();notice('Loading configuration…');
         try{
             const result=await loadConfig(schema,signal);if(g!==generation)return;
-            path=result.path;const count=populate(result.data);$('connection').textContent='Device API online';
+            path=result.path;const count=populate(formDataFor(page,result.data));$('connection').textContent='Device API online';
             notice(count===controls.size?'Configuration loaded from device.':count?'Partial firmware support. Unreported fields are read-only.':'No compatible settings reported by firmware.',count===controls.size?'':'warning');
         }catch(e){if(g!==generation)return;notice(unsupported(e)?'Configuration API not supported by this firmware ('+e.message+'). Fields are unavailable until the MCU provides them.':'Configuration unavailable: '+e.message+'. Use Reload settings to retry.','warning');}
         finally{if(g===generation){busy=false;sync();}}
@@ -235,12 +272,15 @@ async function showSettings(page,root,g,signal){
         try{for(const {f,input,supported} of controls.values())if(supported){const v=valueFromInput(f,input);if(v!==current[f.key])patch[f.key]=v;}}
         catch(error){notice(error.message,'error');return;}
         if(!Object.keys(patch).length)return;
+        let body;
+        try{body=page==='Network'?networkPatch(current,patch):patch;}
+        catch(error){notice(error.message,'error');return;}
         busy=true;sync();notice('Applying settings…');
         try{
-            await api(path,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch),signal});if(g!==generation)return;
+            await api(path,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});if(g!==generation)return;
             // Read back the device state rather than claiming local values are saved.
             try{
-                const data=objectResponse(await api(path,{signal}));if(g!==generation)return;
+                const data=formDataFor(page,objectResponse(await api(path,{signal})));if(g!==generation)return;
                 populate(data);
                 const match=Object.entries(patch).every(([key,value])=>own(data,key)&&data[key]===value);
                 notice(match?'Configuration accepted and verified by device.':'Device accepted update; read-back differs from requested values.',match?'success':'warning');

@@ -1,5 +1,8 @@
 # 10 — Web Management Interface
 
+The Network page edits three enable flags and three priorities. It sends nested partial updates and verifies them by reading the stored policy back. See [network configuration](14_network_config.md).
+
+
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
 **Updated:** 2026-12-05  
 **Status:** Dashboard and configuration UI implemented; latest build reported working.
@@ -31,7 +34,7 @@ MAINTENANCE
   Maintenance
 ```
 
-Group headings are non-interactive. System, Network, I/O Control and future maintenance functionality are reserved UI destinations, not proof of implemented APIs. Telemetry has one configuration page only. Desktop navigation uses a 240 px sidebar; narrow viewports use responsive groups.
+Group headings are non-interactive. System, I/O Control and future maintenance functionality are reserved UI destinations, not proof of implemented APIs. Telemetry has one configuration page only. Desktop navigation uses a 240 px sidebar; narrow viewports use responsive groups.
 
 ## 3. Dashboard
 

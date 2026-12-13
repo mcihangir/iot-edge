@@ -1,5 +1,8 @@
 # 04 — Shell Interface
 
+Use `config get network`, `config get network wifi.enabled` and `config set network wifi.enabled true`. See [network policy](14_network_config.md). Older command listings below show earlier versions.
+
+
 **Project:** IoT-Edge · Zephyr v4.3.0  
 **Status:** Completed baseline; SHOW, generic GET and SET hardware tested.
 
@@ -181,11 +184,11 @@ Not every GET field was individually exercised; all three supported types and bo
 
 Handlers execute in the existing shell thread. Local snapshots consume stack; no new application shell thread is required. A build before GET was added reported 245684 bytes Flash and 71712 bytes RAM; this is total firmware usage, not isolated shell overhead. Final GET footprint, stack high-water usage and shell-disabled build remain unmeasured.
 
-Runtime changes are volatile. The default JSON is loaded at boot. No automatic live service reconfiguration is implemented. A getter/setter pair is not an atomic read-modify-write transaction; coordinate writers when introducing HTTP alongside shell. SHOW obtains two separate service snapshots, not one atomic global snapshot.
+Runtime changes persist when CONFIG_APP_CONFIG_PERSISTENT is enabled. The default JSON is loaded at boot. No automatic live service reconfiguration is implemented. A getter/setter pair is not an atomic read-modify-write transaction; coordinate writers when introducing HTTP alongside shell. SHOW obtains separate service snapshots, not one atomic global snapshot.
 
 ## 9. Next steps
 
-Verify generic get/set for all seven groups on target, expand `config show` if necessary, and confirm validation errors preserve previous values. Persistence and reset commands are not implemented. See [Configuration Manager](03_configuration_manager.md).
+Verify generic get/set for all eight groups on target, expand `config show` if necessary, and confirm validation errors preserve previous values. Saving is automatic when enabled. No factory reset command is provided. See [Configuration Manager](03_configuration_manager.md).
 
 ## References
 
