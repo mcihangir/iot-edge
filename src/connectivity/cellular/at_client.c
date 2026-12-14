@@ -35,10 +35,10 @@ K_SEM_DEFINE(rx_ready, 0, 1);
 K_MUTEX_DEFINE(tx_lock);
 
 /** @brief Signal pipe events without blocking or writing to the console. */
-static void pipe_event_handler(struct modem_pipe *pipe,
-                               enum modem_pipe_event event,
-                               void *user_data)
+static void pipe_event_handler(struct modem_pipe *pipe, enum modem_pipe_event event, void *user_data)
 {
+    k_spinlock_key_t key;
+
     ARG_UNUSED(pipe);
     ARG_UNUSED(user_data);
 
@@ -50,10 +50,14 @@ static void pipe_event_handler(struct modem_pipe *pipe,
         k_sem_give(&rx_ready);
         break;
     case MODEM_PIPE_EVENT_CLOSED:
+        key = k_spin_lock(&rx_lock);
         atomic_clear(&pipe_open);
+        rx_callback = NULL;
+        rx_user_data = NULL;
+        k_spin_unlock(&rx_lock, key);
         k_sem_give(&rx_ready);
-        break;        
-    default:   
+        break;
+    default:
         break;
     }
 }
@@ -70,8 +74,7 @@ bool at_client_is_ready(void)
     return atomic_get(&pipe_open) != 0;
 }
 
-int at_client_send(const char *command, at_client_rx_cb_t callback,
-                   void *user_data)
+int at_client_send(const char *command, at_client_rx_cb_t callback, void *user_data)
 {
     uint8_t tx_buf[AT_TX_BUFFER_SIZE];
     size_t len;
@@ -99,14 +102,22 @@ int at_client_send(const char *command, at_client_rx_cb_t callback,
     memcpy(tx_buf, command, len);
     tx_buf[len++] = '\r';
 
-    /* Publish the receiver before submission; a reply may arrive quickly. */
-    key = k_spin_lock(&rx_lock);
-    rx_callback = callback;
-    rx_user_data = user_data;
-    k_spin_unlock(&rx_lock, key);
-
-    /* Submit the entire command, including CR, in a single call. */
+    /* RX snapshots the receiver under tx_lock. A rejected command must
+     * not replace the callback for the previous successful submission.
+     */
+    if (!at_client_is_ready()) {
+        k_mutex_unlock(&tx_lock);
+        return -ENOTCONN;
+    }
     ret = modem_pipe_transmit(modem_pipe, tx_buf, len);
+    key = k_spin_lock(&rx_lock);
+    if (!at_client_is_ready()) {
+        ret = -ENOTCONN;
+    } else if (ret == (int)len) {
+        rx_callback = callback;
+        rx_user_data = user_data;
+    }
+    k_spin_unlock(&rx_lock, key);
     k_mutex_unlock(&tx_lock);
 
     if (ret < 0) {
@@ -148,14 +159,16 @@ void at_client_process_rx(void)
             break;
         }
 
+        k_mutex_lock(&tx_lock, K_FOREVER);
         key = k_spin_lock(&rx_lock);
-
         callback = rx_callback;
         user_data = rx_user_data;
 
         k_spin_unlock(&rx_lock, key);
 
-        if (callback != NULL) {
+        k_mutex_unlock(&tx_lock);
+
+        if (callback != NULL && at_client_is_ready()) {
             callback(buf, (size_t)ret, user_data);
         }
     }

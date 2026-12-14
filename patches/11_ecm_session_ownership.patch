@@ -1,0 +1,754 @@
+diff --git a/subsys/usb/host/class/usbh_cdc_ecm.c b/subsys/usb/host/class/usbh_cdc_ecm.c
+index c82cb7038a723ed2d3f54c88b2925aeb8dbe8f2a..ac7615c2baee0262f7307fec824be22fbe787eaf 100644
+--- a/subsys/usb/host/class/usbh_cdc_ecm.c
++++ b/subsys/usb/host/class/usbh_cdc_ecm.c
+@@ -27,7 +27,6 @@ LOG_MODULE_REGISTER(usbh_cdc_ecm, CONFIG_USBH_CDC_ECM_LOG_LEVEL);
+ #define CDC_ECM_MAX_SUPPORTED_LANGID_COUNT 8
+ #define CDC_ECM_MAC_ADDR_CHARS             (NET_ETH_ADDR_LEN * 2)
+ #define CDC_ECM_TX_TIMEOUT                 K_MSEC(10)
+-#define CDC_ECM_TX_DRAIN_TIMEOUT           K_MSEC(100)
+ 
+ /*
+  * UHC transfers a CDC-ECM instance occupies at the same time: one for the control pipe (class
+@@ -117,8 +116,12 @@ struct cdc_ecm_host_data {
+ 	uint16_t pkt_filter_bitmap;
+ 	struct uhc_transfer *comm_in_xfer;
+ 	struct cdc_ecm_xfer_slot data_in_slot[CONFIG_USBH_CDC_ECM_RX_PIPELINE_DEPTH];
+-	atomic_t tx_inflight;
+-	struct k_sem tx_idle;
++	/* Lock order: mutex -> io_lock. Completions take only io_lock.
++	 * Never wait for synchronous control requests under io_lock.
++	 */
++	struct k_mutex io_lock;
++	struct uhc_transfer *out[CONFIG_USBH_CDC_ECM_TX_PIPELINE_DEPTH];
++	atomic_t generation;
+ };
+ 
+ struct cdc_ecm_mcast_filter_ctx {
+@@ -788,32 +791,48 @@ static void free_xfer(struct uhc_transfer *const xfer)
+ 	uhc_xfer_unref(xfer);
+ }
+ 
+-/*
+- * Detach, then cancel:
+- * 1. a completion that lands inside the cancel sees the cleared pointer and releases instead of
+- *    re-arming a pipe that is being stopped;
+- * 2. the same completion runs inline, HAL callback -> k_msgq_put() -> reschedule to the USB
+- *    thread, where our callback frees the transfer - so the reference keeps the object valid
+- *    until uhc_ep_dequeue() has written xfer->queued.
++/* STM32 dequeue is asynchronous. Keep the class reference until the
++ * completion runs. A detached completion must never dereference udev.
+  */
+-static void stop_interrupt_in_xfer(struct cdc_ecm_host_data *const host_data)
++static void cancel_slot(struct cdc_ecm_host_data *h, struct uhc_transfer **slot)
+ {
+-	struct uhc_transfer *const xfer = host_data->comm_in_xfer;
+-	int err;
++	struct uhc_transfer *xfer = *slot;
++	int ret;
+ 
+ 	if (xfer == NULL) {
+ 		return;
+ 	}
++	*slot = NULL;
++	ret = usbh_xfer_dequeue(h->udev, xfer);
++	if (ret != 0) {
++		LOG_WRN("Failed to cancel ECM transfer: %d", ret);
++	}
++}
+ 
+-	host_data->comm_in_xfer = NULL;
+-	uhc_xfer_ref(xfer);
+-
+-	err = usbh_xfer_dequeue(host_data->udev, xfer);
+-	if (err != 0) {
+-		LOG_WRN("Failed to cancel interrupt IN transfer: %d", err);
++static void stop_io_locked(struct cdc_ecm_host_data *h)
++{
++	atomic_clear_bit(&h->flags, CDC_ECM_DEVICE_FLAG_FORWARDING);
++	atomic_inc(&h->generation);
++	cancel_slot(h, &h->comm_in_xfer);
++	for (size_t i = 0; i < ARRAY_SIZE(h->data_in_slot); i++) {
++		cancel_slot(h, &h->data_in_slot[i].xfer);
++	}
++	for (size_t i = 0; i < ARRAY_SIZE(h->out); i++) {
++		cancel_slot(h, &h->out[i]);
+ 	}
++}
+ 
+-	uhc_xfer_unref(xfer);
++static bool io_active(const struct cdc_ecm_host_data *h)
++{
++	const struct usbh_context *ctx;
++
++	if (h->udev == NULL) {
++		return false;
++	}
++	ctx = h->udev->ctx;
++	return uhc_is_enabled(ctx->dev) &&
++	       atomic_test_bit(&h->flags, CDC_ECM_DEVICE_FLAG_CONNECTED) &&
++	       atomic_test_bit(&h->flags, CDC_ECM_DEVICE_FLAG_FORWARDING);
+ }
+ 
+ static int start_interrupt_in_xfer(struct cdc_ecm_host_data *const host_data)
+@@ -863,6 +882,9 @@ static void parse_notifications(const struct cdc_ecm_host_data *const host_data,
+ {
+ 	const struct cdc_notification_packet *notif;
+ 
++	if (buf->len < CDC_ECM_NETWORK_CONNECTION_NOTIF_BUF_SIZE) {
++		return;
++	}
+ 	notif = (const struct cdc_notification_packet *)buf->data;
+ 	switch (notif->bNotificationCode) {
+ 	case USB_CDC_NETWORK_CONNECTION:
+@@ -880,7 +902,7 @@ static void parse_notifications(const struct cdc_ecm_host_data *const host_data,
+ 		case 0x00:
+ 			LOG_INF("ECM network connection DOWN");
+ 			net_eth_carrier_off(host_data->iface);
+-			break;		
++			break;
+ 		default:
+ 			LOG_WRN("Unknown CDC Network Connection value 0x%04x",
+ 				sys_le16_to_cpu(notif->wValue));
+@@ -912,107 +934,38 @@ static void parse_notifications(const struct cdc_ecm_host_data *const host_data,
+ 
+ static int interrupt_in_req_cb(struct usb_device *const udev, struct uhc_transfer *const xfer)
+ {
+-	struct cdc_ecm_host_data *const host_data = xfer->priv;
+-	struct net_buf *const buf = xfer->buf;
++	struct cdc_ecm_host_data *h = xfer->priv;
+ 	int ret = 0;
+ 
+-	if (xfer->err == -ECONNRESET) {
+-		LOG_DBG("The interrupt IN transfer is cancelled");
++	ARG_UNUSED(udev);
++	k_mutex_lock(&h->io_lock, K_FOREVER);
++	if (h->comm_in_xfer != xfer) {
+ 		goto release;
+ 	}
+-
+-	if (xfer->err == -EPIPE) {
+-		/*
+-		 * The endpoint is halted. Re-submitting would spin at the host thread priority,
+-		 * and the halt cannot be cleared from this callback: ClearFeature is a synchronous
+-		 * control request completed by this very thread, so it can only be issued from
+-		 * another context. The channel therefore stays down until the pipe comes back with
+-		 * a re-enumeration, a reconfiguration or an interface down/up. Detach the transfer
+-		 * before releasing it, so the teardown cannot dequeue a freed transfer.
+-		 */
+-		if (host_data->comm_in_xfer == xfer) {
+-			host_data->comm_in_xfer = NULL;
++	if (!io_active(h) || xfer->err == -ECONNRESET || xfer->err == -EPIPE) {
++		if (xfer->err == -EPIPE) {
++			LOG_WRN("Interrupt IN halted");
+ 		}
+-
+-		LOG_WRN("Interrupt IN endpoint halted, notifications stopped");
+-		goto release;
+-	}
+-
+-	if (xfer->err != 0) {
+-		LOG_WRN("Interrupt IN transfer failed: %d", xfer->err);
++		goto detach;
+ 	}
+-
+-	/*
+-	 * The device is gone or the function is disabled: a stale notification must not update
+-	 * the carrier, and the transfer must not be re-armed against the teardown.
+-	 */
+-	if (!atomic_test_bit(&host_data->flags, CDC_ECM_DEVICE_FLAG_CONNECTED) ||
+-	    !atomic_test_bit(&host_data->flags, CDC_ECM_DEVICE_FLAG_FORWARDING)) {
+-		goto release;
+-	}
+-
+ 	if (xfer->err == 0) {
+-		parse_notifications(host_data, buf);
+-	}
+-
+-	net_buf_reset(buf);
+-
+-	/*
+-	 * A completion can be delivered after the teardown detached the transfer; re-arming
+-	 * it then would leave a transfer nobody tracks.
+-	 */
+-	if (host_data->comm_in_xfer != xfer) {
+-		goto release;
++		parse_notifications(h, xfer->buf);
++	} else {
++		LOG_WRN("Interrupt IN failed: %d", xfer->err);
+ 	}
+-
+-	ret = usbh_xfer_enqueue(udev, xfer);
+-	if (ret != 0) {
+-		/* No completion follows a rejected transfer: detach and release it. */
+-		if (host_data->comm_in_xfer == xfer) {
+-			host_data->comm_in_xfer = NULL;
+-		}
+-
+-		LOG_ERR("Failed to continue interrupt IN transfer: %d", ret);
+-		goto release;
++	net_buf_reset(xfer->buf);
++	ret = usbh_xfer_enqueue(h->udev, xfer);
++	if (ret == 0) {
++		goto out;
+ 	}
+-
++	LOG_ERR("Interrupt IN resubmit failed: %d", ret);
++detach:
++	h->comm_in_xfer = NULL;
++release:
++	free_xfer(xfer);
++out:
++	k_mutex_unlock(&h->io_lock);
+ 	return ret;
+-
+-	release:
+-		if (host_data->comm_in_xfer == xfer) {
+-			host_data->comm_in_xfer = NULL;
+-		}
+-
+-		free_xfer(xfer);
+-
+-		return ret;
+-}
+-
+-/*
+- * Same detach-then-cancel ordering as stop_interrupt_in_xfer(), for every slot of the receive
+- * pipeline.
+- */
+-static void stop_bulk_in_xfer(struct cdc_ecm_host_data *const host_data)
+-{
+-	struct uhc_transfer *xfer;
+-	int err;
+-
+-	for (unsigned int i = 0; i < ARRAY_SIZE(host_data->data_in_slot); i++) {
+-		xfer = host_data->data_in_slot[i].xfer;
+-		if (xfer == NULL) {
+-			continue;
+-		}
+-
+-		host_data->data_in_slot[i].xfer = NULL;
+-		uhc_xfer_ref(xfer);
+-
+-		err = usbh_xfer_dequeue(host_data->udev, xfer);
+-		if (err != 0) {
+-			LOG_WRN("Failed to cancel bulk IN transfer: %d", err);
+-		}
+-
+-		uhc_xfer_unref(xfer);
+-	}
+ }
+ 
+ static int start_bulk_in_xfer(struct cdc_ecm_host_data *const host_data)
+@@ -1022,9 +975,6 @@ static int start_bulk_in_xfer(struct cdc_ecm_host_data *const host_data)
+ 	int ret;
+ 
+ 	for (unsigned int i = 0; i < ARRAY_SIZE(host_data->data_in_slot); i++) {
+-		host_data->data_in_slot[i].cb_priv = host_data;
+-		host_data->data_in_slot[i].index = i;
+-
+ 		xfer = usbh_xfer_alloc(host_data->udev,
+ 				       host_data->desc.data.ep_in->bEndpointAddress, bulk_in_req_cb,
+ 				       &host_data->data_in_slot[i]);
+@@ -1063,174 +1013,80 @@ static int start_bulk_in_xfer(struct cdc_ecm_host_data *const host_data)
+ 	return 0;
+ }
+ 
+-static int forward_received_pkt(
+-    const struct cdc_ecm_host_data *const host_data,
+-    struct net_buf *const buf)
++static struct net_pkt *copy_rx_frame(const struct cdc_ecm_host_data *h, const struct net_buf *buf)
+ {
+-    uint16_t max_segment_size;
+-    struct net_pkt *pkt;
+-    int ret;
+-
+-    max_segment_size = sys_le16_to_cpu(
+-        host_data->desc.comm.cdc_ecm->wMaxSegmentSize);
+-
+-    if (buf->len < sizeof(struct net_eth_hdr)) {
+-        return -EINVAL;
+-    }
+-
+-    if (buf->len > max_segment_size ||
+-        buf->len > NET_ETH_MAX_FRAME_SIZE) {
+-        LOG_WRN("Dropped oversized Ethernet frame: %u bytes",
+-                buf->len);
+-        return -EMSGSIZE;
+-    }
+-
+-    pkt = net_pkt_rx_alloc_with_buffer(
+-        host_data->iface,
+-        buf->len,
+-        AF_UNSPEC,
+-        0,
+-        K_NO_WAIT);
+-
+-    if (pkt == NULL) {
+-        return -ENOMEM;
+-    }
+-
+-    ret = net_pkt_write(pkt, buf->data, buf->len);
+-    if (ret != 0) {
+-        net_pkt_unref(pkt);
+-        return ret;
+-    }
+-
+-    ret = net_recv_data(host_data->iface, pkt);
+-    if (ret != 0) {
+-        net_pkt_unref(pkt);
+-        return ret;
+-    }
+-
+-    return 0;
+-}
++	uint16_t max_len = sys_le16_to_cpu(h->desc.comm.cdc_ecm->wMaxSegmentSize);
++	struct net_pkt *pkt;
+ 
+-/*
+- * Detach the transfer from the pipeline. Returns true when it was the last one, which is when
+- * the endpoint is really left without a receiver: every queued transfer of a halted endpoint
+- * fails on its own, so the warning is only worth logging once.
+- */
+-static bool bulk_in_xfer_detach(struct cdc_ecm_host_data *const host_data,
+-				const struct uhc_transfer *const xfer)
+-{
+-	bool ours = false;
+-	bool remaining = false;
+-
+-	for (unsigned int i = 0; i < ARRAY_SIZE(host_data->data_in_slot); i++) {
+-		if (host_data->data_in_slot[i].xfer == xfer) {
+-			host_data->data_in_slot[i].xfer = NULL;
+-			ours = true;
+-		} else if (host_data->data_in_slot[i].xfer != NULL) {
+-			remaining = true;
+-		}
++	if (buf->len < sizeof(struct net_eth_hdr) || buf->len > max_len || buf->len > NET_ETH_MAX_FRAME_SIZE) {
++		return NULL;
+ 	}
+-
+-	return ours && !remaining;
++	pkt = net_pkt_rx_alloc_with_buffer(h->iface, buf->len, AF_UNSPEC, 0, K_NO_WAIT);
++	if (pkt != NULL && net_pkt_write(pkt, buf->data, buf->len) != 0) {
++		net_pkt_unref(pkt);
++		return NULL;
++	}
++	return pkt;
+ }
+ 
+ static int bulk_in_req_cb(struct usb_device *const udev, struct uhc_transfer *const xfer)
+ {
+-	const struct cdc_ecm_xfer_slot *const slot = xfer->priv;
+-	struct cdc_ecm_host_data *const host_data = slot->cb_priv;
+-	struct net_buf *buf = xfer->buf;
++	struct cdc_ecm_xfer_slot *slot = xfer->priv;
++	struct cdc_ecm_host_data *h = slot->cb_priv;
++	struct net_pkt *pkt = NULL;
++	atomic_val_t generation = 0;
+ 	int ret = 0;
+ 
+-	if (xfer->err == -ECONNRESET) {
+-		LOG_DBG("The bulk IN transfer is cancelled");
++	ARG_UNUSED(udev);
++	k_mutex_lock(&h->io_lock, K_FOREVER);
++	if (slot->xfer != xfer) {
+ 		goto release;
+ 	}
+-
+-	if (xfer->err == -EPIPE) {
+-		/*
+-		 * The endpoint is halted; interrupt_in_req_cb() explains why the halt cannot
+-		 * be cleared from this callback. The receive path therefore stays down until
+-		 * the pipe comes back with a re-enumeration, a reconfiguration or an
+-		 * interface down/up. Detach before releasing, so the teardown cannot dequeue
+-		 * a freed transfer.
+-		 */
+-		if (bulk_in_xfer_detach(host_data, xfer)) {
+-			LOG_WRN("Bulk IN endpoint halted, receive path stopped");
++	if (!io_active(h) || xfer->err == -ECONNRESET || xfer->err == -EPIPE) {
++		if (xfer->err == -EPIPE) {
++			LOG_WRN("Bulk IN halted on slot %u", slot->index);
+ 		}
+-
+-		goto release;
+-	}
+-
+-	if (xfer->err != 0) {
+-		LOG_WRN("Bulk IN transfer failed: %d", xfer->err);
+-	}
+-
+-	/*
+-	 * The device is gone or the function is disabled: the received data is stale and the
+-	 * transfer must not be re-armed against the teardown.
+-	 */
+-	if (!atomic_test_bit(&host_data->flags, CDC_ECM_DEVICE_FLAG_CONNECTED) ||
+-	    !atomic_test_bit(&host_data->flags, CDC_ECM_DEVICE_FLAG_FORWARDING)) {
+-		goto release;
++		goto detach;
+ 	}
+-
+ 	if (xfer->err == 0) {
+-		int rx_ret = forward_received_pkt(host_data, buf);
+-
+-		if (rx_ret != 0) {
+-			LOG_DBG("Failed to forward RX packet: %d", rx_ret);
+-		}
+-	}
+-
+-	net_buf_reset(buf);
+-
+-	/* A completion can arrive after the teardown detached the transfer; do not re-arm. */
+-	if (slot->xfer != xfer) {
+-		goto release;
++		generation = atomic_get(&h->generation);
++		pkt = copy_rx_frame(h, xfer->buf);
++	} else {
++		LOG_WRN("Bulk IN failed: %d", xfer->err);
+ 	}
+-
+-	ret = usbh_xfer_enqueue(udev, xfer);
+-	if (ret != 0) {
+-		LOG_ERR("Failed to continue bulk IN transfer %u: %d", slot->index, ret);
+-		bulk_in_xfer_detach(host_data, xfer);
+-		goto release;
++	net_buf_reset(xfer->buf);
++	ret = usbh_xfer_enqueue(h->udev, xfer);
++	if (ret == 0) {
++		goto out;
+ 	}
+-
+-	return ret;
+-
++	LOG_ERR("Bulk IN resubmit failed: %d", ret);
++detach:
++	slot->xfer = NULL;
+ release:
+-	bulk_in_xfer_detach(host_data, xfer);
+-
+ 	free_xfer(xfer);
+-
+-	return ret;
+-}
+-
+-static void tx_xfer_done(struct cdc_ecm_host_data *const host_data)
+-{
+-	/* Signal the teardown drain once the last in-flight TX transfer has finished. */
+-	if (atomic_dec(&host_data->tx_inflight) == 1) {
+-		k_sem_give(&host_data->tx_idle);
++out:
++	k_mutex_unlock(&h->io_lock);
++	/* Only the independent packet copy crosses into the network stack. */
++	if (pkt != NULL) {
++		if (generation != atomic_get(&h->generation) || net_recv_data(h->iface, pkt) != 0) {
++			net_pkt_unref(pkt);
++		}
+ 	}
++	return ret;
+ }
+ 
+-static int submit_bulk_out_xfer(struct cdc_ecm_host_data *const host_data,
+-				struct net_buf *const buf)
++static int submit_bulk_out_xfer(struct cdc_ecm_host_data *const host_data, struct net_buf *const buf)
+ {
+ 	struct usb_device *udev;
+ 	struct uhc_transfer *xfer = NULL;
++	size_t slot;
+ 	uint16_t max_segment_size;
+ 	int ret;
+ 
+-	if (!atomic_test_bit(&host_data->flags, CDC_ECM_DEVICE_FLAG_CONNECTED) ||
+-	    !atomic_test_bit(&host_data->flags, CDC_ECM_DEVICE_FLAG_FORWARDING)) {
++	if (!io_active(host_data)) {
+ 		return -ENODEV;
+ 	}
+-
+ 	udev = host_data->udev;
+-	if (udev == NULL) {
+-		return -ENODEV;
+-	}
+ 
+ 	max_segment_size = sys_le16_to_cpu(host_data->desc.comm.cdc_ecm->wMaxSegmentSize);
+ 	if (buf->len > max_segment_size) {
+@@ -1239,7 +1095,14 @@ static int submit_bulk_out_xfer(struct cdc_ecm_host_data *const host_data,
+ 		return -EMSGSIZE;
+ 	}
+ 
+-	atomic_inc(&host_data->tx_inflight);
++	for (slot = 0; slot < ARRAY_SIZE(host_data->out); slot++) {
++		if (host_data->out[slot] == NULL) {
++			break;
++		}
++	}
++	if (slot == ARRAY_SIZE(host_data->out)) {
++		return -EBUSY;
++	}
+ 
+ 	xfer = usbh_xfer_alloc(udev, host_data->desc.data.ep_out->bEndpointAddress, bulk_out_req_cb,
+ 			       host_data);
+@@ -1255,8 +1118,10 @@ static int submit_bulk_out_xfer(struct cdc_ecm_host_data *const host_data,
+ 		goto done;
+ 	}
+ 
++	host_data->out[slot] = xfer;
+ 	ret = usbh_xfer_enqueue(udev, xfer);
+ 	if (ret != 0) {
++		host_data->out[slot] = NULL;
+ 		LOG_ERR("Failed to enqueue bulk OUT transfer: %d", ret);
+ 		goto done;
+ 	}
+@@ -1269,90 +1134,50 @@ done:
+ 		uhc_xfer_unref(xfer);
+ 	}
+ 
+-	tx_xfer_done(host_data);
+ 	return ret;
+ }
+ 
+-static void wait_bulk_out_xfer_complete(struct cdc_ecm_host_data *const host_data)
+-{
+-	/*
+-	 * Wait for the in-flight TX transfers to finish so that the callbacks do not race
+-	 * with the teardown. Never wait forever: a controller that fails to report a
+-	 * completion must not stall the USB bus thread or the net stack.
+-	 */
+-	while (atomic_get(&host_data->tx_inflight) > 0) {
+-		if (k_sem_take(&host_data->tx_idle, CDC_ECM_TX_DRAIN_TIMEOUT) == 0) {
+-			continue;
+-		}
+-
+-		/*
+-		 * The semaphore wakes one waiter only, so another drain may have taken the
+-		 * wake-up: warn only while transfers are still in flight.
+-		 */
+-		if (atomic_get(&host_data->tx_inflight) > 0) {
+-			LOG_WRN("Timed out waiting for in-flight TX transfers to complete");
+-		}
+-
+-		break;
+-	}
+-}
+-
+ static bool check_zlp(const struct cdc_ecm_host_data *const host_data, const uint16_t len)
+ {
+ 	const uint16_t ep_mps = host_data->desc.data.ep_out->wMaxPacketSize & 0x7FF;
+ 
+-	return (len > 0 && (len % ep_mps) == 0);
++	return ep_mps != 0 && len > 0 && (len % ep_mps) == 0;
+ }
+ 
+ static int bulk_out_req_cb(struct usb_device *const udev, struct uhc_transfer *const xfer)
+ {
+-	struct cdc_ecm_host_data *const host_data = xfer->priv;
+-	struct net_buf *const buf = xfer->buf;
+-	const uint16_t buf_len = buf != NULL ? buf->len : 0;
++	struct cdc_ecm_host_data *h = xfer->priv;
++	size_t i;
++	int ret;
+ 
+-	if (xfer->err != 0) {
+-		if (xfer->err == -ECONNRESET) {
+-			LOG_DBG("The bulk OUT transfer is cancelled");
+-		} else {
+-			LOG_WRN("Bulk OUT transfer failed: %d", xfer->err);
++	ARG_UNUSED(udev);
++	k_mutex_lock(&h->io_lock, K_FOREVER);
++	for (i = 0; i < ARRAY_SIZE(h->out); i++) {
++		if (h->out[i] == xfer) {
++			break;
+ 		}
+-		goto cleanup;
+ 	}
+-
+-	if (!atomic_test_bit(&host_data->flags, CDC_ECM_DEVICE_FLAG_CONNECTED) ||
+-	    !atomic_test_bit(&host_data->flags, CDC_ECM_DEVICE_FLAG_FORWARDING)) {
+-		goto cleanup;
++	if (i == ARRAY_SIZE(h->out)) {
++		goto release;
+ 	}
+-
+-	if (check_zlp(host_data, buf_len)) {
+-		int ret;
+-
+-		/*
+-		 * The frame is already on the wire and the buffer is still owned here, so re-arm
+-		 * the transfer with that same buffer reset to length 0: the length put on the wire
+-		 * is the buffer length. Taking a second buffer instead would race with the send
+-		 * path, which is handed the buffer the moment this one is released.
+-		 */
+-		net_buf_reset(buf);
+-
+-		ret = usbh_xfer_enqueue(udev, xfer);
++	if (xfer->err != 0) {
++		if (xfer->err != -ECONNRESET) {
++			LOG_WRN("Bulk OUT failed: %d", xfer->err);
++		}
++	} else if (io_active(h) && check_zlp(h, xfer->buf->len)) {
++		/* Retain the slot until the terminating zero-length packet completes. */
++		net_buf_reset(xfer->buf);
++		ret = usbh_xfer_enqueue(h->udev, xfer);
+ 		if (ret == 0) {
+-			/* Queued: the controller owns the transfer until the ZLP completes. */
+-			return 0;
++			goto out;
+ 		}
+-
+-		/*
+-		 * Without the zero-length packet the function cannot tell where the frame ends:
+-		 * it appends the next frames to it, so both are lost until a short packet
+-		 * resynchronizes the receiver.
+-		 */
+-		LOG_WRN("Failed to send bulk OUT ZLP: %d, frames may be lost", ret);
++		LOG_WRN("Bulk OUT ZLP failed: %d", ret);
+ 	}
+-
+-cleanup:
++	h->out[i] = NULL;
++release:
+ 	free_xfer(xfer);
+-	tx_xfer_done(host_data);
+-
++out:
++	k_mutex_unlock(&h->io_lock);
+ 	return 0;
+ }
+ 
+@@ -1381,7 +1206,6 @@ static int enable_function(struct cdc_ecm_host_data *const host_data)
+ 		return ret;
+ 	}
+ 
+-	atomic_set_bit(&host_data->flags, CDC_ECM_DEVICE_FLAG_FORWARDING);
+ 
+ 	/*
+ 	 * Apply the promiscuous mode that may have been requested while no USB device was
+@@ -1408,24 +1232,22 @@ static int enable_function(struct cdc_ecm_host_data *const host_data)
+ 		goto error;
+ 	}
+ 
++	k_mutex_lock(&host_data->io_lock, K_FOREVER);
+ 	ret = start_interrupt_in_xfer(host_data);
+-	if (ret != 0) {
+-		goto error;
++	if (ret == 0) {
++		ret = start_bulk_in_xfer(host_data);
+ 	}
+-
+-	ret = start_bulk_in_xfer(host_data);
+-	if (ret != 0) {
+-		goto error;
++	if (ret == 0) {
++		atomic_set_bit(&host_data->flags, CDC_ECM_DEVICE_FLAG_FORWARDING);
++	} else {
++		stop_io_locked(host_data);
++	}
++	k_mutex_unlock(&host_data->io_lock);
++	if (ret == 0) {
++		return 0;
+ 	}
+-
+-	return 0;
+ 
+ error:
+-	stop_interrupt_in_xfer(host_data);
+-	stop_bulk_in_xfer(host_data);
+-
+-	atomic_clear_bit(&host_data->flags, CDC_ECM_DEVICE_FLAG_FORWARDING);
+-
+ 	if (usbh_device_interface_set(host_data->udev, host_data->desc.data.iface->bInterfaceNumber,
+ 				      0, false) != 0) {
+ 		LOG_ERR("Failed to reset data interface alternate setting");
+@@ -1442,14 +1264,9 @@ static void disable_function(struct cdc_ecm_host_data *const host_data)
+ 		return;
+ 	}
+ 
+-	/*
+-	 * Stop the IN transfers before clearing the forwarding flag: a callback that sees
+-	 * the cleared flag releases its transfer, so the driver must not keep a reference.
+-	 */
+-	stop_interrupt_in_xfer(host_data);
+-	stop_bulk_in_xfer(host_data);
+-
+-	atomic_clear_bit(&host_data->flags, CDC_ECM_DEVICE_FLAG_FORWARDING);
++	k_mutex_lock(&host_data->io_lock, K_FOREVER);
++	stop_io_locked(host_data);
++	k_mutex_unlock(&host_data->io_lock);
+ 
+ 	/*
+ 	 * The device is gone when the connected flag is clear: a disconnected
+@@ -1576,13 +1393,6 @@ static int usbh_cdc_ecm_removed(struct usbh_class_data *const c_data)
+ {
+ 	struct cdc_ecm_host_data *const host_data = c_data->priv;
+ 
+-	/*
+-	 * Wait for the in-flight TX transfers to finish before touching the state, outside the
+-	 * class mutex: their completion callbacks are dispatched by the USB host event thread
+-	 * and may still be running while this thread waits.
+-	 */
+-	wait_bulk_out_xfer_complete(host_data);
+-
+ 	k_mutex_lock(&host_data->mutex, K_FOREVER);
+ 
+ 	/*
+@@ -1601,11 +1411,6 @@ static int usbh_cdc_ecm_removed(struct usbh_class_data *const c_data)
+ 
+ 	k_mutex_unlock(&host_data->mutex);
+ 
+-	/*
+-	 * Bring the carrier down last: a link-up notification delivered while the TX drain
+-	 * ran is overridden here, and one completed after the connected flag was cleared is
+-	 * discarded by interrupt_in_req_cb().
+-	 */
+ 	net_eth_carrier_off(host_data->iface);
+ 
+ 	return 0;
+@@ -1660,13 +1465,6 @@ static int eth_stop(const struct device *dev, struct net_if *iface)
+ 
+ 	ARG_UNUSED(iface);
+ 
+-	/*
+-	 * See usbh_cdc_ecm_removed(): wait outside the mutex. The drain does not touch the
+-	 * device state, so it is safe to run unconditionally; the state itself is
+-	 * re-validated under the mutex below.
+-	 */
+-	wait_bulk_out_xfer_complete(host_data);
+-
+ 	k_mutex_lock(&host_data->mutex, K_FOREVER);
+ 
+ 	if (atomic_test_bit(&host_data->flags, CDC_ECM_DEVICE_FLAG_CONNECTED)) {
+@@ -1733,6 +1531,7 @@ static int eth_send(const struct device *dev, struct net_pkt *pkt)
+ {
+ 	struct cdc_ecm_host_data *const host_data = dev->data;
+ 	struct net_buf *buf = NULL;
++	atomic_val_t generation = atomic_get(&host_data->generation);
+ 	size_t total_len;
+ 	int ret;
+ 
+@@ -1767,7 +1566,13 @@ static int eth_send(const struct device *dev, struct net_pkt *pkt)
+ 
+ 	k_mutex_lock(&host_data->mutex, K_FOREVER);
+ 
+-	ret = submit_bulk_out_xfer(host_data, buf);
++	k_mutex_lock(&host_data->io_lock, K_FOREVER);
++	if (generation != atomic_get(&host_data->generation)) {
++		ret = -ENETDOWN;
++	} else {
++		ret = submit_bulk_out_xfer(host_data, buf);
++	}
++	k_mutex_unlock(&host_data->io_lock);
+ 	if (ret != 0) {
+ 		net_buf_unref(buf);
+ 	}
+@@ -1822,8 +1627,12 @@ static int eth_net_device_init_fn(const struct device *dev)
+ 
+ 	reset_states(host_data);
+ 
+-	atomic_clear(&host_data->tx_inflight);
+-	k_sem_init(&host_data->tx_idle, 0, 1);
++	k_mutex_init(&host_data->io_lock);
++	atomic_clear(&host_data->generation);
++	for (size_t i = 0; i < ARRAY_SIZE(host_data->data_in_slot); i++) {
++		host_data->data_in_slot[i].cb_priv = host_data;
++		host_data->data_in_slot[i].index = i;
++	}
+ 
+ 	return 0;
+ }

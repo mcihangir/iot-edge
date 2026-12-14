@@ -1,12 +1,12 @@
 # Ethernet Integration Guide — STM32 NUCLEO-H563ZI
 
-**Project:** IoT Edge | **Platform:** Zephyr v4.3.0 | **Board:** `nucleo_h563zi`
+**Project:** IoT Edge | **Platform:** Zephyr v4.5.0 with local USB host support | **Board:** `nucleo_h563zi`
 
 This guide is a technical reference, not a terminal transcript. Source-level findings are distinguished from proposed application integration.
 
 ## 1. Overview
 
-The IoT Edge application uses Zephyr RTOS v4.3.0 on the STM32 NUCLEO-H563ZI board. This document describes the Ethernet hardware interface and the existing board-level Devicetree configuration and explains how to configure and integrate application-level networking.
+The target now runs Zephyr v4.5.0 with local USB patches. The onboard Ethernet walkthrough below retains the original v4.3.0 examples. This document describes the Ethernet hardware interface and the existing board-level Devicetree configuration and explains how to configure and integrate application-level networking.
 
 ## 2. Hardware architecture
 
@@ -391,7 +391,9 @@ State is atomic; the readiness event is level-like, not a queued message. The ca
 
 The archived `prj.conf` enables `CONFIG_NET_DHCPV4`, `CONFIG_DNS_RESOLVER`, `CONFIG_DNS_RESOLVER_AUTO_INIT`, `CONFIG_NET_DHCPV4_OPTION_DNS_ADDRESS` and `CONFIG_ZVFS_EVENTFD_MAX=4`. DHCP lease and DNS resolution were observed on target on 5 December. See [MQTT troubleshooting](07_mqtt_service.md#10-dns-and-eventfd-troubleshooting) for the eventfd diagnosis.
 
-Current scope is the default Ethernet interface, not a multi-interface policy. Test cable removal, renewed leases, interface-up races, and DNS failure. Static IP, cellular PPP and Wi-Fi remain future work.
+The current manager starts DHCP on the startup default and filters callbacks by default interface. A disconnected onboard port can leave a healthy ECM link without DHCP. In the observed board layout, inspect `net iface`, select `net iface default 2`, then issue `net dhcpv4 client start 2` if needed. Adapt the index to the detected ECM device. Confirm the address and gateway, then check `net dns`. The tested working tree also flushes the affected interface ARP entries on DOWN. This did not cure cold-start DNS failure.
+
+Stored [priorities](14_network_config.md) do not yet drive network operations. The [planned manager](16_manager_roadmap.md) must watch all candidates and handle address removal even without carrier loss. Test cable removal, renewed leases, interface-up races, and DNS failure. Static IP, cellular PPP and Wi-Fi remain future work.
 
 ## 7. Enable and disable policy
 
@@ -458,7 +460,7 @@ When the RJ45 cable is connected to a DHCP-enabled switch/router, the PHY negoti
 
 For TCP, the client creates a stream socket and connects to a listening server. The server binds a local address/port, listens and accepts connections. TCP establishes a reliable ordered stream, but a successful `send()` does not prove that the remote application processed the message. Handle partial sends/receives, timeouts and connection closure. A TCP connection is not a message queue. MQTT adds topic-based messaging and protocol framing; a broker is required, and application code must handle connection maintenance and reconnection. MQTT publication is implemented; the TCP persistent data path is the next exercise.
 
-The network manager already exposes readiness state; more granular link/address tracking and independent broker state reporting remain future improvements. Temperature sampling and PWM control should remain independent of networking. A queue or Zbus channel can carry telemetry and commands between modules, avoiding direct coupling of sensor/PWM code to socket callbacks. SMF can represent connection state transitions. When cellular interfaces are introduced, explicitly choose the intended interface and routing policy rather than assuming the default interface is Ethernet.
+The network manager already exposes readiness state; more granular link/address tracking and independent broker state reporting remain future improvements. Temperature sampling and PWM control should remain independent of networking. A queue or Zbus channel can carry telemetry and commands between modules, avoiding direct coupling of sensor/PWM code to socket callbacks. SMF can represent connection state transitions. The existing ECM interface shares the Ethernet L2 type. Identify the device before applying policy.
 
 ## 11. Integration safeguards and completion checklist
 

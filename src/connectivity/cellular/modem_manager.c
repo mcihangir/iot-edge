@@ -6,7 +6,7 @@
 /**
  * @file modem_manager.c
  * @brief USB cellular modem initialization and pipe ownership.
- * @details Initial integration of the tested USB Vendor Serial backend.
+ * @details One worker owns USB startup and modem pipe reopening.
  */
 
 #include <errno.h>
@@ -30,16 +30,10 @@ LOG_MODULE_REGISTER(modem_manager, CONFIG_APP_LOG_LEVEL);
 #define MODEM_UART_TX_SIZE          128
 #define MODEM_STACK_SIZE            3072
 #define MODEM_PRIORITY              7
-#define MODEM_RECONNECT_INTERVAL_MS 1000
-#define MODEM_RECOVERY_INTERVAL_MS   500
+#define MODEM_RETRY_MS              500
 
-
-enum modem_state {
-    MODEM_STATE_INIT,
-    MODEM_STATE_WAIT_CONNECTION,
-    MODEM_STATE_READY,
-    MODEM_STATE_ERROR
-};
+/* Thread-only API provided by the USB Host Vendor Serial driver. */
+extern int usbh_vs_wait_ready(const struct device *dev);
 
 USBH_CONTROLLER_DEFINE(host_ctx,
                        DEVICE_DT_GET(DT_NODELABEL(zephyr_uhc0)));
@@ -49,14 +43,15 @@ static struct modem_backend_uart uart_backend;
 static uint8_t modem_uart_rx_buf[MODEM_UART_RX_SIZE];
 static uint8_t modem_uart_tx_buf[MODEM_UART_TX_SIZE];
 
+/* Never hold this lock while waiting for USB or modem events. */
+K_MUTEX_DEFINE(modem_session_lock);
 static atomic_t started;
 static struct k_thread modem_thread;
 
 K_THREAD_STACK_DEFINE(modem_stack, MODEM_STACK_SIZE);
 
-/** @brief Initialize the UART backend and open its modem pipe. */
-static struct modem_pipe *init_modem_pipe(
-    const struct device *dev)
+/** @brief Attach the persistent UART backend once, before the first open. */
+static struct modem_pipe *init_modem_pipe(const struct device *dev)
 {
     struct modem_pipe *pipe;
 
@@ -79,124 +74,75 @@ static struct modem_pipe *init_modem_pipe(
     return pipe;
 }
 
-/** @brief Initialize USB Host and process AT receive events. */
+/** @brief Initialize the controller once. A modem unplug never resets the host. */
 static void modem_worker(void *p1, void *p2, void *p3)
 {
-    const struct device *dev;
-    struct modem_pipe *pipe = NULL;
-    enum modem_state state = MODEM_STATE_INIT;
+    const struct device *dev = device_get_binding(MODEM_UART_NAME);
+    struct modem_pipe *pipe;
     int ret;
 
     ARG_UNUSED(p1);
     ARG_UNUSED(p2);
     ARG_UNUSED(p3);
 
-    LOG_INF("Cellular modem manager started");
+    if (dev == NULL || !device_is_ready(dev) || !device_is_ready(host_ctx.dev)) {
+        LOG_ERR("USB controller or Vendor Serial device unavailable");
+        goto failed;
+    }
 
-    while (true) {
+    pipe = init_modem_pipe(dev);
+    if (pipe == NULL) {
+        LOG_ERR("Modem UART backend initialization failed");
+        goto failed;
+    }
 
-        switch (state) {
+    ret = usbh_init(&host_ctx);
+    if (ret < 0 && ret != -EALREADY) {
+        LOG_ERR("USB Host init failed: %d", ret);
+        goto failed;
+    }
 
-        case MODEM_STATE_INIT:
+    while ((ret = usbh_enable(&host_ctx)) < 0 && ret != -EALREADY) {
+        LOG_WRN("USB Host enable failed: %d", ret);
+        k_sleep(K_MSEC(MODEM_RETRY_MS));
+    }
 
-            dev = device_get_binding(MODEM_UART_NAME);
+    LOG_INF("Waiting for USB AT interface");
+    for (;;) {
+        ret = usbh_vs_wait_ready(dev);
+        if (ret != 0) {
+            k_sleep(K_MSEC(MODEM_RETRY_MS));
+            continue;
+        }
 
-            if (dev == NULL || !device_is_ready(dev)) {
-                LOG_ERR("USB Vendor Serial device not ready");
-                state = MODEM_STATE_ERROR;
-                break;
-            }
+        /* The async UART backend publishes OPENED before open returns.
+         * Serialize backend state reset with the previous session's TX.
+         */
+        k_mutex_lock(&modem_session_lock, K_FOREVER);
+        ret = modem_pipe_open_async(pipe);
+        k_mutex_unlock(&modem_session_lock);
 
-            ret = usbh_init(&host_ctx);
-
-            if (ret < 0) {
-                LOG_ERR("USB Host init failed: %d", ret);
-                state = MODEM_STATE_ERROR;
-                break;
-            }
-
-            ret = usbh_enable(&host_ctx);
-
-            if (ret < 0) {
-                LOG_ERR("USB Host enable failed: %d", ret);
-                state = MODEM_STATE_ERROR;
-                break;
-            }
-
-            pipe = init_modem_pipe(dev);
-
-            if (pipe == NULL) {
-                LOG_ERR("Modem pipe initialization failed");
-                state = MODEM_STATE_ERROR;
-                break;
-            }
-
-            LOG_INF("Waiting for modem connection");
-
-            state = MODEM_STATE_WAIT_CONNECTION;
-            break;
-
-
-        case MODEM_STATE_WAIT_CONNECTION:
-
-            ret = modem_pipe_open_async(pipe);
-
+        if (ret < 0 || !at_client_is_ready()) {
             if (ret < 0 && ret != -ENOTCONN) {
                 LOG_WRN("Modem pipe open failed: %d", ret);
             }
-
-            if (at_client_is_ready()) {
-                LOG_INF("Modem pipe opened");
-
-                state = MODEM_STATE_READY;
-                break;
-            }
-
-            k_sleep(K_MSEC(MODEM_RECONNECT_INTERVAL_MS));
-            break;
-
-
-        case MODEM_STATE_READY:
-
-            if (at_client_is_ready()) {
-                at_client_process_rx();
-            }
-
-            if (!at_client_is_ready()) {
-                LOG_WRN("Modem disconnected");
-
-                state = MODEM_STATE_WAIT_CONNECTION;
-            }
-
-            break;
-
-
-        case MODEM_STATE_ERROR:
-
-            LOG_WRN("Recovering modem manager");
-
-            if (device_is_ready(host_ctx.dev)) {
-
-                usbh_disable(&host_ctx);
-
-                ret = usbh_shutdown(&host_ctx);
-
-                if (ret < 0 && ret != -EALREADY) {
-                    LOG_ERR("USB Host shutdown failed: %d", ret);
-
-                    k_sleep(K_MSEC(MODEM_RECOVERY_INTERVAL_MS));
-                    break;
-                }
-            }
-
-            pipe = NULL;
-
-            k_sleep(K_MSEC(MODEM_RECOVERY_INTERVAL_MS));
-
-            state = MODEM_STATE_INIT;
-            break;
+            k_sleep(K_MSEC(MODEM_RETRY_MS));
+            continue;
         }
+
+        LOG_INF("Modem pipe opened");
+        while (at_client_is_ready()) {
+            at_client_process_rx();
+        }
+        LOG_INF("Modem pipe closed");
+        /* RX can stop without physical removal. Bound retry frequency
+         * even if the same endpoint repeatedly fails after opening.
+         */
+        k_sleep(K_MSEC(MODEM_RETRY_MS));
     }
+
+failed:
+    atomic_clear(&started);
 }
 
 int modem_manager_init(void)
@@ -209,6 +155,7 @@ int modem_manager_init(void)
                     K_THREAD_STACK_SIZEOF(modem_stack), modem_worker,
                     NULL, NULL, NULL, K_PRIO_PREEMPT(MODEM_PRIORITY),
                     0, K_NO_WAIT);
+    (void)k_thread_name_set(&modem_thread, "modem");
 
     return 0;
 }
@@ -218,8 +165,14 @@ bool modem_manager_is_ready(void)
     return at_client_is_ready();
 }
 
-int modem_manager_send_at(const char *command, at_client_rx_cb_t callback,
-                          void *user_data)
+int modem_manager_send_at(const char *command, at_client_rx_cb_t callback, void *user_data)
 {
-    return at_client_send(command, callback, user_data);
+    int ret;
+
+    if (k_mutex_lock(&modem_session_lock, K_NO_WAIT) != 0) {
+        return -EBUSY;
+    }
+    ret = at_client_send(command, callback, user_data);
+    k_mutex_unlock(&modem_session_lock);
+    return ret;
 }

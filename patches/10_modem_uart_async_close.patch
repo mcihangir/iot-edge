@@ -1,0 +1,151 @@
+diff --git a/subsys/modem/backends/modem_backend_uart_async.c b/subsys/modem/backends/modem_backend_uart_async.c
+index 7daed53c38a81d9d5b535bcaabd8d91c11103dd1..fdd520f4ce239eec1bf6874fce418af75f87e489 100644
+--- a/subsys/modem/backends/modem_backend_uart_async.c
++++ b/subsys/modem/backends/modem_backend_uart_async.c
+@@ -21,22 +21,22 @@ enum {
+ 	MODEM_BACKEND_UART_ASYNC_STATE_RX_BUF0_USED_BIT,
+ 	MODEM_BACKEND_UART_ASYNC_STATE_RX_BUF1_USED_BIT,
+ 	MODEM_BACKEND_UART_ASYNC_STATE_OPEN_BIT,
++	MODEM_BACKEND_UART_ASYNC_STATE_OPENING_BIT,
++	MODEM_BACKEND_UART_ASYNC_STATE_CLOSE_PENDING_BIT,
+ };
+ 
+-static bool modem_backend_uart_async_is_uart_stopped(struct modem_backend_uart *backend)
++/* Queue one close only after TX, RX and both RX buffers are idle.
++ * OPENING prevents a fast unplug from delivering CLOSED before OPENED.
++ */
++static void notify_stopped(struct modem_backend_uart *backend)
+ {
+-	if (!atomic_test_bit(&backend->async.common.state,
+-			    MODEM_BACKEND_UART_ASYNC_STATE_TRANSMITTING_BIT) &&
+-	    !atomic_test_bit(&backend->async.common.state,
+-			    MODEM_BACKEND_UART_ASYNC_STATE_RECEIVING_BIT) &&
+-	    !atomic_test_bit(&backend->async.common.state,
+-			    MODEM_BACKEND_UART_ASYNC_STATE_RX_BUF0_USED_BIT) &&
+-	    !atomic_test_bit(&backend->async.common.state,
+-			    MODEM_BACKEND_UART_ASYNC_STATE_RX_BUF1_USED_BIT)) {
+-		return true;
+-	}
++	atomic_t *state = &backend->async.common.state;
++	const atomic_val_t pending = BIT(MODEM_BACKEND_UART_ASYNC_STATE_CLOSE_PENDING_BIT);
++	const atomic_val_t opened = BIT(MODEM_BACKEND_UART_ASYNC_STATE_OPEN_BIT);
+ 
+-	return false;
++	if (atomic_cas(state, opened, pending) || atomic_cas(state, 0, pending)) {
++		modem_work_submit(&backend->async.common.rx_disabled_work);
++	}
+ }
+ 
+ static bool modem_backend_uart_async_is_open(struct modem_backend_uart *backend)
+@@ -78,16 +78,18 @@ static void modem_backend_uart_async_event_handler(const struct device *dev,
+ 	case UART_RX_BUF_REQUEST:
+ 		if (!atomic_test_and_set_bit(&backend->async.common.state,
+ 					     MODEM_BACKEND_UART_ASYNC_STATE_RX_BUF0_USED_BIT)) {
+-			uart_rx_buf_rsp(backend->uart, backend->async.receive_bufs[0],
+-					backend->async.receive_buf_size);
++			if (uart_rx_buf_rsp(backend->uart, backend->async.receive_bufs[0], backend->async.receive_buf_size) < 0) {
++				atomic_clear_bit(&backend->async.common.state, MODEM_BACKEND_UART_ASYNC_STATE_RX_BUF0_USED_BIT);
++			}
+ 
+ 			break;
+ 		}
+ 
+ 		if (!atomic_test_and_set_bit(&backend->async.common.state,
+ 					     MODEM_BACKEND_UART_ASYNC_STATE_RX_BUF1_USED_BIT)) {
+-			uart_rx_buf_rsp(backend->uart, backend->async.receive_bufs[1],
+-					backend->async.receive_buf_size);
++			if (uart_rx_buf_rsp(backend->uart, backend->async.receive_bufs[1], backend->async.receive_buf_size) < 0) {
++				atomic_clear_bit(&backend->async.common.state, MODEM_BACKEND_UART_ASYNC_STATE_RX_BUF1_USED_BIT);
++			}
+ 
+ 			break;
+ 		}
+@@ -148,9 +150,7 @@ static void modem_backend_uart_async_event_handler(const struct device *dev,
+ 		break;
+ 	}
+ 
+-	if (modem_backend_uart_async_is_uart_stopped(backend)) {
+-		modem_work_submit(&backend->async.common.rx_disabled_work);
+-	}
++	notify_stopped(backend);
+ }
+ 
+ static int modem_backend_uart_async_open(void *data)
+@@ -158,11 +158,12 @@ static int modem_backend_uart_async_open(void *data)
+ 	struct modem_backend_uart *backend = (struct modem_backend_uart *)data;
+ 	int ret;
+ 
+-	atomic_clear(&backend->async.common.state);
++	atomic_set(&backend->async.common.state, BIT(MODEM_BACKEND_UART_ASYNC_STATE_OPENING_BIT));
+ 	ring_buf_reset(&backend->async.receive_rb);
+ 
+ 	ret = pm_device_runtime_get(backend->uart);
+ 	if (ret < 0) {
++		atomic_clear(&backend->async.common.state);
+ 		LOG_ERR_PM_DEVICE_RUNTIME_GET(backend->uart, ret);
+ 		return ret;
+ 	}
+@@ -183,10 +184,16 @@ static int modem_backend_uart_async_open(void *data)
+ 			     CONFIG_MODEM_BACKEND_UART_ASYNC_RECEIVE_IDLE_TIMEOUT_MS * 1000L);
+ 	if (ret < 0) {
+ 		atomic_clear(&backend->async.common.state);
++		if (backend->dtr_gpio) {
++			gpio_pin_set_dt(backend->dtr_gpio, 0);
++		}
++		(void)pm_device_runtime_put(backend->uart);
+ 		return ret;
+ 	}
+ 
+ 	modem_pipe_notify_opened(&backend->pipe);
++	atomic_clear_bit(&backend->async.common.state, MODEM_BACKEND_UART_ASYNC_STATE_OPENING_BIT);
++	notify_stopped(backend);
+ 	return 0;
+ }
+ 
+@@ -223,14 +230,21 @@ static int modem_backend_uart_async_transmit_chain(void *data,
+ 	uint32_t remaining = get_transmit_buf_size(backend);
+ 	uint32_t offset = 0;
+ 	uint32_t to_copy;
+-	bool transmitting;
++	atomic_t *state = &backend->async.common.state;
++	atomic_val_t snapshot;
+ 	int ret;
+ 
+-	transmitting = atomic_test_and_set_bit(&backend->async.common.state,
+-					       MODEM_BACKEND_UART_ASYNC_STATE_TRANSMITTING_BIT);
+-	if (transmitting) {
+-		return 0;
+-	}
++	/* Claim TX only while this session is still receiving. */
++	do {
++		snapshot = atomic_get(state);
++		if (!(snapshot & BIT(MODEM_BACKEND_UART_ASYNC_STATE_OPEN_BIT)) ||
++		    !(snapshot & BIT(MODEM_BACKEND_UART_ASYNC_STATE_RECEIVING_BIT))) {
++			return -ENOTCONN;
++		}
++		if (snapshot & BIT(MODEM_BACKEND_UART_ASYNC_STATE_TRANSMITTING_BIT)) {
++			return 0;
++		}
++	} while (!atomic_cas(state, snapshot, snapshot | BIT(MODEM_BACKEND_UART_ASYNC_STATE_TRANSMITTING_BIT)));
+ 
+ 	/* Linearize data from fragments into internal buffer */
+ 	for (int i = 0; i < num_frags; i++) {
+@@ -252,6 +266,10 @@ static int modem_backend_uart_async_transmit_chain(void *data,
+ #endif
+ 
+ 	if (ret != 0) {
++		/* A rejected submission will not generate a TX completion. */
++		atomic_clear_bit(state, MODEM_BACKEND_UART_ASYNC_STATE_TRANSMITTING_BIT);
++		modem_work_submit(&backend->transmit_idle_work);
++		notify_stopped(backend);
+ 		LOG_ERR("%s: Failed to %s %u bytes. (%d)", backend->uart->name,
+ 			"start async transmit for", offset, ret);
+ 		return ret;
+@@ -295,6 +313,7 @@ static int modem_backend_uart_async_close(void *data)
+ 	}
+ 	uart_tx_abort(backend->uart);
+ 	uart_rx_disable(backend->uart);
++	notify_stopped(backend);
+ 	if (backend->dtr_gpio) {
+ 		gpio_pin_set_dt(backend->dtr_gpio, 0);
+ 	}

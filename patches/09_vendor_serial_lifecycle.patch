@@ -1,0 +1,654 @@
+diff --git a/subsys/usb/host/class/usbh_vendor_serial.c b/subsys/usb/host/class/usbh_vendor_serial.c
+index 65c1cdce82093959615585d91957c2ec79578b22..ccd10add2784ab3dcd53266e30ea8b3cc4e7bd11 100644
+--- a/subsys/usb/host/class/usbh_vendor_serial.c
++++ b/subsys/usb/host/class/usbh_vendor_serial.c
+@@ -21,8 +21,25 @@ LOG_MODULE_REGISTER(usbh_vendor_serial, CONFIG_USBH_VENDOR_SERIAL_LOG_LEVEL);
+ #define BUF_CURRENT		0
+ #define BUF_NEXT		1
+ 
++enum vs_rx_state {
++	VS_RX_IDLE,
++	VS_RX_ACTIVE,
++	VS_RX_STOPPING,
++};
++
++/*
++ * All state transitions and USB submissions run under the same recursive
++ * mutex. USBH delivers completions and removal on separate threads. The
++ * UART backend can synchronously call rx_buf_rsp() from BUF_REQUEST.
++ * Never wait for a completion while holding this mutex.
++ */
+ struct vendor_serial_data {
+ 	struct k_mutex lock;
++	struct k_sem probed;
++	struct uhc_transfer *rx_xfer;
++	struct uhc_transfer *tx_xfer;
++	enum vs_rx_state rx_state;
++	bool stopping;
+ 
+ 	struct usb_device *udev;
+ 	const struct device *dev;
+@@ -106,170 +123,212 @@ static void evt_rx_buf_release(struct vendor_serial_data *data, int which)
+ static int rx_cb(struct usb_device *udev, struct uhc_transfer *xfer);
+ static int tx_cb(struct usb_device *udev, struct uhc_transfer *xfer);
+ 
+-static int submit_rx(struct vendor_serial_data *data, const size_t len)
++/* A late completion may outlive udev. Neither release needs the device. */
++static void release_xfer(struct uhc_transfer *xfer)
+ {
+-	struct uhc_transfer *xfer;
+-	struct net_buf *nbuf;
+-	int ret;
+-
+-	xfer = usbh_xfer_alloc(data->udev, data->bulk_in_ep, rx_cb, data);
+-	if (xfer == NULL) {
+-		return -ENOMEM;
++	if (xfer->buf != NULL) {
++		net_buf_unref(xfer->buf);
++		xfer->buf = NULL;
+ 	}
++	(void)uhc_xfer_unref(xfer);
++}
+ 
+-	nbuf = usbh_xfer_buf_alloc(data->udev, len);
+-	if (nbuf == NULL) {
+-		ret = -ENOMEM;
+-		goto free_xfer;
+-	}
++static bool vs_online(const struct vendor_serial_data *data)
++{
++	const struct usbh_context *ctx;
+ 
+-	ret = usbh_xfer_buf_add(data->udev, xfer, nbuf);
+-	if (ret != 0) {
+-		goto free_buf;
++	if (data->udev == NULL || data->stopping) {
++		return false;
+ 	}
++	ctx = data->udev->ctx;
++	return uhc_is_enabled(ctx->dev);
++}
+ 
+-	ret = usbh_xfer_enqueue(data->udev, xfer);
+-	if (ret != 0) {
+-		goto free_buf;
+-	}
++/* Thread-only extension for the single modem worker bound to usbh_vs_N. */
++int usbh_vs_wait_ready(const struct device *dev);
+ 
+-	return 0;
++int usbh_vs_wait_ready(const struct device *dev)
++{
++	struct vendor_serial_data *data = dev->data;
++	int ret;
+ 
+-free_buf:
+-	usbh_xfer_buf_free(data->udev, nbuf);
+-free_xfer:
+-	(void)uhc_xfer_unref(xfer);
++	for (;;) {
++		k_mutex_lock(&data->lock, K_FOREVER);
++		bool ready = vs_online(data);
++		k_mutex_unlock(&data->lock);
++		if (ready) {
++			return 0;
++		}
+ 
+-	return ret;
++		/* A probe between the check and take leaves a token. Always
++		 * recheck the device because it may already be gone again.
++		 */
++		ret = k_sem_take(&data->probed, K_FOREVER);
++		if (ret != 0) {
++			return ret;
++		}
++	}
+ }
+ 
+-static int submit_tx(struct vendor_serial_data *data,
+-		     const uint8_t *const buf, const size_t len)
++/* UART buffers are never submitted to USB directly. The transfer owns a copy. */
++static int submit_locked(struct vendor_serial_data *data, bool rx)
+ {
++	struct usb_device *udev = data->udev;
++	const struct usbh_context *ctx;
++	struct uhc_transfer **slot = rx ? &data->rx_xfer : &data->tx_xfer;
++	uint8_t ep = rx ? data->bulk_in_ep : data->bulk_out_ep;
++	size_t len = rx ? MIN(data->cur_len, (size_t)data->bulk_in_mps) : data->tx_len;
+ 	struct uhc_transfer *xfer;
+-	struct net_buf *nbuf;
+ 	int ret;
+ 
+-	xfer = usbh_xfer_alloc(data->udev, data->bulk_out_ep, tx_cb, data);
+-	if (xfer == NULL) {
+-		return -ENOMEM;
++	if (!vs_online(data)) {
++		return -ENOTCONN;
+ 	}
+-
+-	nbuf = usbh_xfer_buf_alloc(data->udev, len);
+-	if (nbuf == NULL) {
+-		ret = -ENOMEM;
+-		goto free_xfer;
++	if (*slot != NULL) {
++		return -EBUSY;
+ 	}
+ 
+-	net_buf_add_mem(nbuf, buf, len);
+-
+-	ret = usbh_xfer_buf_add(data->udev, xfer, nbuf);
+-	if (ret != 0) {
+-		goto free_buf;
++	ctx = udev->ctx;
++	xfer = uhc_xfer_alloc_with_buf(ctx->dev, ep, udev, rx ? rx_cb : tx_cb, data, len);
++	if (xfer == NULL) {
++		return -ENOMEM;
++	}
++	if (!rx) {
++		net_buf_add_mem(xfer->buf, data->tx_buf, len);
+ 	}
+ 
+-	ret = usbh_xfer_enqueue(data->udev, xfer);
++	*slot = xfer;
++	ret = vs_online(data) ? usbh_xfer_enqueue(udev, xfer) : -ENOTCONN;
+ 	if (ret != 0) {
+-		goto free_buf;
++		*slot = NULL;
++		release_xfer(xfer);
+ 	}
+-
+-	return 0;
+-
+-free_buf:
+-	usbh_xfer_buf_free(data->udev, nbuf);
+-free_xfer:
+-	(void)uhc_xfer_unref(xfer);
+-
+ 	return ret;
+ }
+ 
+-static int rx_cb(struct usb_device *udev, struct uhc_transfer *xfer)
++/* Detach first. The class reference stays with the eventual callback.
++ * On STM32 dequeue only marks a queued transfer for asynchronous cancellation.
++ */
++static void cancel_locked(struct vendor_serial_data *data, struct uhc_transfer **slot)
+ {
+-	struct vendor_serial_data *data = xfer->priv;
+-	size_t space, copied;
++	struct uhc_transfer *xfer = *slot;
++	int ret;
+ 
+-	if (xfer->err != 0) {
+-		LOG_WRN("RX error: %d", xfer->err);
+-		evt_rx_buf_release(data, BUF_CURRENT);
+-		evt_rx_buf_release(data, BUF_NEXT);
+-		evt_rx_disabled(data);
+-		goto free;
++	if (xfer == NULL) {
++		return;
+ 	}
+-
+-	if (xfer->buf == NULL || xfer->buf->len == 0) {
+-		goto free;
++	*slot = NULL;
++	ret = usbh_xfer_dequeue(data->udev, xfer);
++	if (ret != 0) {
++		LOG_WRN("USB serial dequeue failed: %d", ret);
+ 	}
++}
+ 
+-	if (data->cur_buf == NULL || data->cur_off >= data->cur_len) {
+-		goto free;
++static void stop_rx_locked(struct vendor_serial_data *data)
++{
++	if (data->rx_state != VS_RX_ACTIVE) {
++		return;
+ 	}
+-
+-	space = data->cur_len - data->cur_off;
+-	copied = MIN(space, xfer->buf->len);
+-	memcpy(data->cur_buf + data->cur_off, xfer->buf->data, copied);
+-
+-	evt_rx_rdy(data, copied);
++	data->rx_state = VS_RX_STOPPING;
++	cancel_locked(data, &data->rx_xfer);
+ 	evt_rx_buf_release(data, BUF_CURRENT);
++	evt_rx_buf_release(data, BUF_NEXT);
++	data->rx_state = VS_RX_IDLE;
++	evt_rx_disabled(data);
++}
+ 
+-	if (data->next_buf == NULL) {
+-		evt_rx_disabled(data);
+-		goto free;
+-	}
++static void finish_tx_locked(struct vendor_serial_data *data, bool aborted)
++{
++	struct uart_event evt = {
++		.type = aborted ? UART_TX_ABORTED : UART_TX_DONE,
++		.data.tx.buf = data->tx_buf,
++		.data.tx.len = aborted ? 0 : data->tx_len,
++	};
+ 
+-	data->cur_buf = data->next_buf;
+-	data->cur_len = data->next_len;
+-	data->cur_off = 0;
+-	data->next_buf = NULL;
+-	data->next_len = 0;
++	data->tx_buf = NULL;
++	data->tx_len = 0;
++	notify_uart(data, &evt);
++}
+ 
+-	evt_rx_buf_request(data);
++static int rx_cb(struct usb_device *udev, struct uhc_transfer *xfer)
++{
++	struct vendor_serial_data *data = xfer->priv;
++	int ret;
+ 
+-	if (data->udev != NULL && data->cur_buf != NULL) {
+-		size_t rem = data->cur_len - data->cur_off;
+-		size_t req = MIN(rem, (size_t)data->bulk_in_mps);
++	ARG_UNUSED(udev);
++	k_mutex_lock(&data->lock, K_FOREVER);
++	if (data->rx_xfer != xfer) {
++		goto out;
++	}
++	data->rx_xfer = NULL;
++	if (xfer->err != 0 || !vs_online(data)) {
++		if (xfer->err == -ECONNRESET) {
++			/* An unsolicited cancellation can precede class removal. */
++			data->stopping = true;
++		} else if (xfer->err != 0) {
++			LOG_WRN("RX error: %d", xfer->err);
++		}
++		stop_rx_locked(data);
++		goto out;
++	}
+ 
+-		if (req > 0) {
+-			int ret = submit_rx(data, req);
++	/* A zero-length packet ends a USB transfer, not UART reception. */
++	if (xfer->buf->len != 0) {
++		size_t len = MIN(data->cur_len, xfer->buf->len);
+ 
+-			if (ret != 0) {
+-				LOG_ERR("USB Serial RX resubmit failed: %d", ret);
+-			}
++		memcpy(data->cur_buf, xfer->buf->data, len);
++		evt_rx_rdy(data, len);
++		if (data->rx_state != VS_RX_ACTIVE || data->rx_xfer != NULL) {
++			goto out;
+ 		}
++		evt_rx_buf_release(data, BUF_CURRENT);
++		if (data->rx_state != VS_RX_ACTIVE || data->rx_xfer != NULL) {
++			goto out;
++		}
++		if (data->next_buf == NULL) {
++			stop_rx_locked(data);
++			goto out;
++		}
++		data->cur_buf = data->next_buf;
++		data->cur_len = data->next_len;
++		data->next_buf = NULL;
++		data->next_len = 0;
++		evt_rx_buf_request(data);
+ 	}
+ 
+-free:
+-	if (xfer->buf != NULL) {
+-		usbh_xfer_buf_free(udev, xfer->buf);
++	/* A synchronous UART callback may have disabled or restarted RX. */
++	if (data->rx_state == VS_RX_ACTIVE && data->rx_xfer == NULL) {
++		ret = submit_locked(data, true);
++		if (ret != 0) {
++			LOG_WRN("RX resubmit failed: %d", ret);
++			stop_rx_locked(data);
++		}
+ 	}
+-	(void)uhc_xfer_unref(xfer);
+-
++out:
++	release_xfer(xfer);
++	k_mutex_unlock(&data->lock);
+ 	return 0;
+ }
+ 
+ static int tx_cb(struct usb_device *udev, struct uhc_transfer *xfer)
+ {
+ 	struct vendor_serial_data *data = xfer->priv;
+-	struct uart_event evt = {
+-		.type = xfer->err != 0 ? UART_TX_ABORTED : UART_TX_DONE,
+-		.data.tx.buf = data->tx_buf,
+-		.data.tx.len = data->tx_len,
+-	};
+-
+-	data->tx_buf = NULL;
+-	data->tx_len = 0;
+ 
+-	notify_uart(data, &evt);
+-
+-	if (xfer->buf != NULL) {
+-		usbh_xfer_buf_free(udev, xfer->buf);
++	ARG_UNUSED(udev);
++	k_mutex_lock(&data->lock, K_FOREVER);
++	if (data->tx_xfer == xfer) {
++		data->tx_xfer = NULL;
++		if (xfer->err == -ECONNRESET) {
++			data->stopping = true;
++		}
++		finish_tx_locked(data, xfer->err != 0);
+ 	}
+-	(void)uhc_xfer_unref(xfer);
+-
++	release_xfer(xfer);
++	k_mutex_unlock(&data->lock);
+ 	return 0;
+ }
+ 
+-static int find_bulk_endpoints(struct usb_device *udev, uint8_t iface,
+-			       struct vendor_serial_data *data)
++static int find_bulk_endpoints(struct usb_device *udev, uint8_t iface, struct vendor_serial_data *data)
+ {
+ 	const struct usb_desc_header *desc;
+ 	const struct usb_ep_descriptor *ep;
+@@ -301,7 +360,7 @@ static int find_bulk_endpoints(struct usb_device *udev, uint8_t iface,
+ 			data->bulk_out_ep = ep->bEndpointAddress;
+ 		}
+ 
+-		if (data->bulk_in_ep != 0 && data->bulk_out_ep != 0) {
++		if (data->bulk_in_ep != 0 && data->bulk_out_ep != 0 && data->bulk_in_mps != 0) {
+ 			LOG_INF("Interface %u: ep_in 0x%02x ep_out 0x%02x",
+ 				iface, data->bulk_in_ep, data->bulk_out_ep);
+ 			return 0;
+@@ -312,19 +371,18 @@ static int find_bulk_endpoints(struct usb_device *udev, uint8_t iface,
+ }
+ 
+ /* UART async API */
+-static int vs_uart_callback_set(const struct device *dev,
+-				uart_callback_t cb, void *user_data)
++static int vs_uart_callback_set(const struct device *dev, uart_callback_t cb, void *user_data)
+ {
+ 	struct vendor_serial_data *data = dev->data;
+ 
++	k_mutex_lock(&data->lock, K_FOREVER);
+ 	data->uart_cb = cb;
+ 	data->uart_cb_data = user_data;
+-
++	k_mutex_unlock(&data->lock);
+ 	return 0;
+ }
+ 
+-static int vs_uart_tx(const struct device *dev, const uint8_t *buf,
+-		      size_t len, int32_t timeout)
++static int vs_uart_tx(const struct device *dev, const uint8_t *buf, size_t len, int32_t timeout)
+ {
+ 	struct vendor_serial_data *data = dev->data;
+ 	int ret;
+@@ -332,32 +390,23 @@ static int vs_uart_tx(const struct device *dev, const uint8_t *buf,
+ 	if (buf == NULL || len == 0) {
+ 		return -EINVAL;
+ 	}
+-
+ 	ret = k_mutex_lock(&data->lock, timeout < 0 ? K_FOREVER : K_USEC(timeout));
+ 	if (ret != 0) {
+ 		return -EAGAIN;
+ 	}
+-
+-	if (data->udev == NULL) {
+-		ret = -ENODEV;
+-		goto unlock;
+-	}
+-
+-	if (data->tx_buf != NULL) {
++	if (!vs_online(data)) {
++		ret = -ENOTCONN;
++	} else if (data->tx_xfer != NULL) {
+ 		ret = -EBUSY;
+-		goto unlock;
+-	}
+-
+-	data->tx_buf = buf;
+-	data->tx_len = len;
+-
+-	ret = submit_tx(data, buf, len);
+-	if (ret != 0) {
+-		data->tx_buf = NULL;
+-		data->tx_len = 0;
++	} else {
++		data->tx_buf = buf;
++		data->tx_len = len;
++		ret = submit_locked(data, false);
++		if (ret != 0) {
++			data->tx_buf = NULL;
++			data->tx_len = 0;
++		}
+ 	}
+-
+-unlock:
+ 	k_mutex_unlock(&data->lock);
+ 	return ret;
+ }
+@@ -365,84 +414,82 @@ unlock:
+ static int vs_uart_tx_abort(const struct device *dev)
+ {
+ 	struct vendor_serial_data *data = dev->data;
+-	struct uart_event evt = {
+-		.type = UART_TX_ABORTED,
+-		.data.tx.buf = data->tx_buf,
+-		.data.tx.len = data->tx_len,
+-	};
++	int ret = -EFAULT;
+ 
+-	data->tx_buf = NULL;
+-	data->tx_len = 0;
+-	notify_uart(data, &evt);
+-
+-	return 0;
++	k_mutex_lock(&data->lock, K_FOREVER);
++	if (data->tx_xfer != NULL) {
++		cancel_locked(data, &data->tx_xfer);
++		finish_tx_locked(data, true);
++		ret = 0;
++	}
++	k_mutex_unlock(&data->lock);
++	return ret;
+ }
+ 
+-static int vs_uart_rx_enable(const struct device *dev, uint8_t *buf,
+-			     size_t len, int32_t timeout)
++static int vs_uart_rx_enable(const struct device *dev, uint8_t *buf, size_t len, int32_t timeout)
+ {
+ 	struct vendor_serial_data *data = dev->data;
+-	size_t req_len;
+ 	int ret;
+ 
+ 	ARG_UNUSED(timeout);
+-
+ 	if (buf == NULL || len == 0) {
+ 		return -EINVAL;
+ 	}
+-
+-	if (data->udev == NULL) {
+-		return -ENOTCONN;
+-	}
+-
+-	if (data->cur_buf != NULL) {
+-		return -EBUSY;
+-	}
+-
+-	data->cur_buf = buf;
+-	data->cur_len = len;
+-	data->cur_off = 0;
+-
+-	evt_rx_buf_request(data);
+-	req_len = MIN(len, (size_t)data->bulk_in_mps);
+-
+-	ret = submit_rx(data, req_len);
+-	if (ret != 0) {
+-		data->cur_buf = NULL;
+-		data->cur_len = 0;
++	k_mutex_lock(&data->lock, K_FOREVER);
++	if (!vs_online(data)) {
++		ret = -ENOTCONN;
++	} else if (data->rx_state != VS_RX_IDLE) {
++		ret = -EBUSY;
++	} else {
++		data->cur_buf = buf;
++		data->cur_len = len;
++		data->cur_off = 0;
++		ret = submit_locked(data, true);
++		if (ret == 0) {
++			data->rx_state = VS_RX_ACTIVE;
++			evt_rx_buf_request(data);
++		} else {
++			data->cur_buf = NULL;
++			data->cur_len = 0;
++		}
+ 	}
+-
++	k_mutex_unlock(&data->lock);
+ 	return ret;
+ }
+ 
+ static int vs_uart_rx_disable(const struct device *dev)
+ {
+ 	struct vendor_serial_data *data = dev->data;
++	int ret = -EFAULT;
+ 
+-	evt_rx_buf_release(data, BUF_CURRENT);
+-	evt_rx_buf_release(data, BUF_NEXT);
+-	evt_rx_disabled(data);
+-
+-	return 0;
++	k_mutex_lock(&data->lock, K_FOREVER);
++	if (data->rx_state == VS_RX_ACTIVE) {
++		stop_rx_locked(data);
++		ret = 0;
++	}
++	k_mutex_unlock(&data->lock);
++	return ret;
+ }
+ 
+-static int vs_uart_rx_buf_rsp(const struct device *dev,
+-			      uint8_t *buf, size_t len)
++static int vs_uart_rx_buf_rsp(const struct device *dev, uint8_t *buf, size_t len)
+ {
+ 	struct vendor_serial_data *data = dev->data;
++	int ret = 0;
+ 
+ 	if (buf == NULL || len == 0) {
+ 		return -EINVAL;
+ 	}
+-
+-	if (data->cur_buf == NULL || data->next_buf != NULL) {
+-		return -EBUSY;
++	k_mutex_lock(&data->lock, K_FOREVER);
++	if (data->rx_state != VS_RX_ACTIVE || data->cur_buf == NULL) {
++		ret = -EACCES;
++	} else if (data->next_buf != NULL || data->cur_buf == buf) {
++		ret = -EBUSY;
++	} else {
++		data->next_buf = buf;
++		data->next_len = len;
+ 	}
+-
+-	data->next_buf = buf;
+-	data->next_len = len;
+-
+-	return 0;
++	k_mutex_unlock(&data->lock);
++	return ret;
+ }
+ 
+ static int vs_uart_init(const struct device *dev)
+@@ -450,6 +497,7 @@ static int vs_uart_init(const struct device *dev)
+ 	struct vendor_serial_data *data = dev->data;
+ 
+ 	data->dev = dev;
++	k_sem_init(&data->probed, 0, 1);
+ 	return 0;
+ }
+ 
+@@ -471,9 +519,7 @@ static int vs_class_init(struct usbh_class_data *const c_data)
+ 	return 0;
+ }
+ 
+-static int vs_class_probe(struct usbh_class_data *const c_data,
+-			  struct usb_device *const udev,
+-			  const uint8_t iface)
++static int vs_class_probe(struct usbh_class_data *const c_data, struct usb_device *const udev, const uint8_t iface)
+ {
+ 	const struct device *dev = c_data->priv;
+ 	struct vendor_serial_data *data = dev->data;
+@@ -487,21 +533,28 @@ static int vs_class_probe(struct usbh_class_data *const c_data,
+ 		return -ENODEV;
+ 	}
+ 
++	k_mutex_lock(&data->lock, K_FOREVER);
+ 	if (data->udev != NULL) {
+-		return -ENOTSUP;
++		ret = -ENOTSUP;
++		goto out;
+ 	}
+ 
++	data->bulk_in_ep = 0;
++	data->bulk_out_ep = 0;
++	data->bulk_in_mps = 0;
+ 	ret = find_bulk_endpoints(udev, iface, data);
+ 	if (ret != 0) {
+-		return -ENOTSUP;
++		ret = -ENOTSUP;
++		goto out;
+ 	}
+-
+ 	data->udev = udev;
+-
++	data->stopping = false;
++	k_sem_give(&data->probed);
+ 	LOG_INF("Claimed %04x:%04x iface %u", udev->dev_desc.idVendor,
+ 		udev->dev_desc.idProduct, iface);
+-
+-	return 0;
++out:
++	k_mutex_unlock(&data->lock);
++	return ret;
+ }
+ 
+ static int vs_class_removed(struct usbh_class_data *const c_data)
+@@ -509,22 +562,20 @@ static int vs_class_removed(struct usbh_class_data *const c_data)
+ 	const struct device *dev = c_data->priv;
+ 	struct vendor_serial_data *data = dev->data;
+ 
+-	if (data->udev == NULL) {
+-		return 0;
+-	}
+-
+-	if (data->cur_buf != NULL) {
+-		evt_rx_disabled(data);
++	k_mutex_lock(&data->lock, K_FOREVER);
++	if (data->udev != NULL) {
++		data->stopping = true;
++		if (data->tx_xfer != NULL) {
++			cancel_locked(data, &data->tx_xfer);
++			finish_tx_locked(data, true);
++		}
++		stop_rx_locked(data);
++		data->udev = NULL;
++		data->bulk_in_ep = 0;
++		data->bulk_out_ep = 0;
++		data->bulk_in_mps = 0;
+ 	}
+-
+-	data->udev = NULL;
+-	data->cur_buf = NULL;
+-	data->next_buf = NULL;
+-	data->tx_buf = NULL;
+-	data->bulk_in_ep = 0;
+-	data->bulk_out_ep = 0;
+-	data->bulk_in_mps = 0;
+-
++	k_mutex_unlock(&data->lock);
+ 	return 0;
+ }
+ 

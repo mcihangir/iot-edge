@@ -150,6 +150,10 @@ static void network_event_handler(
         LOG_INF("Interface %d DOWN", net_if_get_by_iface(iface));
 
         network_set_state(NETWORK_STATE_DISCONNECTED);
+
+        net_if_ipv4_nbr_flush(iface);
+
+        LOG_INF("Interface %d ARP cache cleared", net_if_get_by_iface(iface));
         break;
 
     default:

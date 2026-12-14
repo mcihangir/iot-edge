@@ -3,7 +3,7 @@
 Use `config get network`, `config get network wifi.enabled` and `config set network wifi.enabled true`. See [network policy](14_network_config.md). Older command listings below show earlier versions.
 
 
-**Project:** IoT-Edge · Zephyr v4.3.0  
+**Project:** IoT-Edge · Zephyr v4.5.0 (includes earlier v4.3.0 examples)  
 **Status:** Completed baseline; SHOW, generic GET and SET hardware tested.
 
 ## 1. Purpose
@@ -195,3 +195,8 @@ Verify generic get/set for all eight groups on target, expand `config show` if n
 - [Zephyr Shell documentation](https://docs.zephyrproject.org/latest/services/shell/index.html)
 - [Zephyr v4.3.0 shell header](https://github.com/zephyrproject-rtos/zephyr/blob/v4.3.0/include/zephyr/shell/shell.h)
 - [Configuration Manager](03_configuration_manager.md)
+
+
+## USB modem console
+
+With the shell alias wrapper enabled, use uppercase `AT` or `modem AT`. A pipe can open before a booting modem answers. `usbh device list` reports enumerated devices. `usbh disable` and `usbh enable` affect every device on the host controller and interrupt sockets on ECM. Reserve these commands for controlled diagnostics. See [manual AT and interface selection](13_cellular_modem_integration.md).

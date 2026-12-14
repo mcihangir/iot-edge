@@ -1,7 +1,7 @@
 # 07 — MQTT Client Service
 
-**Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
-**Updated:** 2026-12-05  
+**Project:** IoT-Edge · Zephyr v4.5.0 (includes earlier v4.3.0 examples) · STM32 NUCLEO-H563ZI  
+**Updated:** 2026-12-14  
 **Status:** DNS, MQTT connection, subscription acknowledgement and outbound telemetry demonstrated on target. Inbound application commands and active-session configuration updates are not yet verified.
 
 ## 1. Purpose and architecture
@@ -256,6 +256,8 @@ Browser test: connect to `wss://test.mosquitto.org:8081` and subscribe to `iot-e
 Further tests: disconnect and restore Ethernet; use a deliberately unreachable broker; disable all telemetry for longer than keepalive and observe PINGREQ/PINGRESP; verify message receipt, buffer exhaustion, stack usage and active configuration behavior. These scenarios are not all verified by the final capture.
 
 ## 10. DNS and eventfd troubleshooting
+
+**Cellular update, 14 December.** In the failed power-cycle capture, `Broker resolution failed: -101` occurs with a resolver timeout before MQTT connects. In other runs `MQTT connection failed: -128` followed successful resolution. These are different stages. Use the [USB and DNS test record](15_usb_validation.md) before changing broker settings. A local QoS 0 publish log alone cannot confirm delivery. Active-session generation checks are planned in [chapter 16](16_manager_roadmap.md).
 
 Before the successful test, DHCP obtained an address and the gateway responded to ICMP, but `zsock_getaddrinfo()` returned `-11` (`DNS_EAI_SYSTEM`) immediately and the shell DNS command returned `-22` (`EINVAL`). The debug boot log then showed:
 

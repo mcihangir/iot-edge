@@ -39,3 +39,8 @@ Expect 204, then verify both values and untouched fields by GET. Invalid priorit
 Host checks passed with GCC, AddressSanitizer and UndefinedBehaviorSanitizer using substitute Zephyr APIs, json-c and memory-backed persistence. These exercised the application descriptors, manager, shell callbacks and extracted HTTP GET/PUT handlers. Cases included unchanged writes, restore, rollback, malformed field paths, a split request and overflow. Leak detection was unavailable. No native Zephyr build, target NVS write, physical route transition or USB stress test was performed.
 
 Run `node tests/network_config/form_test.cjs` from the application root for form and partial update tests using simulated DOM and HTTP. The optional Python Playwright test in the same folder requires Chromium and remains unverified. On hardware, build the application in the existing patched workspace, verify shell and HTTP read-back after reset, check stack headroom and confirm existing MQTT and TCP records remain unchanged.
+
+
+## Integration checkpoint · 14 December 2026
+
+The stored priorities remain preferences. Neither AT readiness nor a policy write currently initiates an interface switch. The proposed [runtime design](16_manager_roadmap.md) preserves this schema. Confirm the effective NVS record, then verify actual default selection and service reconnection separately.

@@ -1,0 +1,264 @@
+diff --git a/drivers/usb/uhc/uhc_stm32.c b/drivers/usb/uhc/uhc_stm32.c
+index 21b99b3d63898fd451315981e176167e112961b2..8200fed3af412dcf810a35723557166c59859f15 100644
+--- a/drivers/usb/uhc/uhc_stm32.c
++++ b/drivers/usb/uhc/uhc_stm32.c
+@@ -100,6 +100,8 @@ struct uhc_stm32_chan {
+ 
+ 	/* Next channel event resubmits instead of completing */
+ 	bool retry;
++	/* Pace a fresh IN request after a terminal bus error. */
++	bool defer_in;
+ };
+ 
+ /* Per-instance mutable state. The HAL handle is embedded so we can recover
+@@ -124,6 +126,8 @@ struct uhc_stm32_data {
+ 
+ 	/* Disconnect edge not yet reported to the host stack */
+ 	atomic_t removal_pending;
++	/* Cleared at the disconnect edge, set only on a settled connection. */
++	atomic_t online;
+ 
+ 	/* EP0 channel running the current control stage */
+ 	uint8_t ctrl_ch;
+@@ -199,23 +203,19 @@ static void uhc_stm32_conn_work(struct k_work *work)
+ 	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+ 	struct uhc_stm32_data *priv = CONTAINER_OF(dwork, struct uhc_stm32_data, conn_work);
+ 
+-	/* Channel state belongs to the worker thread: it fails the outstanding
+-	 * transfers and reports the removal, before any reconnect.
+-	 */
+-	if (atomic_clear(&priv->removal_pending) != 0) {
+-		LOG_INF("USB device removed");
+-		k_event_post(&priv->events, UHC_STM32_EVT_REMOVED);
+-	}
++	uint32_t events = 0U;
+ 
+-	/* Act on the settled line state, not on the last edge: enable() also
+-	 * schedules this work for a device that stayed attached.
++	/* Keep the pending flag until the driver worker owns the queue.
++	 * A fast replug must be processed as removal followed by connection.
+ 	 */
++	if (atomic_get(&priv->removal_pending)) {
++		events |= UHC_STM32_EVT_REMOVED;
++	}
+ 	if ((priv->hcd.Instance->ISTR & USB_ISTR_DCON_STAT) != 0U) {
+-		/* As HCD_Port_IRQHandler() does, so the next ResetPort() reports
+-		 * the port enabled again.
+-		 */
+-		priv->hcd.HostState = HCD_HCD_STATE_CONNECTED;
+-		k_event_post(&priv->events, UHC_STM32_EVT_CONNECTED);
++		events |= UHC_STM32_EVT_CONNECTED;
++	}
++	if (events != 0U) {
++		k_event_post(&priv->events, events);
+ 	}
+ }
+ 
+@@ -242,6 +242,7 @@ void HAL_HCD_Disconnect_Callback(HCD_HandleTypeDef *hhcd)
+ {
+ 	struct uhc_stm32_data *priv = hhcd2data(hhcd);
+ 
++	atomic_clear(&priv->online);
+ 	uhc_stm32_halt_phy_channels(priv);
+ 	atomic_set(&priv->removal_pending, 1);
+ 	k_work_reschedule(&priv->conn_work, K_MSEC(CONFIG_UHC_STM32_DEBOUNCE_DELAY_MS));
+@@ -303,7 +304,19 @@ static void uhc_stm32_retry_work(struct k_work *work)
+ static int uhc_stm32_ch_open(struct uhc_stm32_data *priv, uint8_t ch, uint8_t epaddr,
+ 			     uint8_t dev_addr, uint8_t speed, uint8_t ep_type, uint16_t mps)
+ {
+-	if (HAL_HCD_HC_Init(&priv->hcd, ch, epaddr, dev_addr, speed, ep_type, mps) != HAL_OK) {
++	/* Serialize the mapping check and the short DRD register update
++	 * with the disconnect ISR. Never wait or log with IRQs locked.
++	 */
++	unsigned int key = irq_lock();
++	HAL_StatusTypeDef status;
++
++	if (!atomic_get(&priv->online)) {
++		irq_unlock(key);
++		return -ECONNRESET;
++	}
++	status = HAL_HCD_HC_Init(&priv->hcd, ch, epaddr, dev_addr, speed, ep_type, mps);
++	irq_unlock(key);
++	if (status != HAL_OK) {
+ 		LOG_ERR("no free host channel for ep 0x%02x", epaddr);
+ 		return -ENOMEM;
+ 	}
+@@ -320,6 +333,7 @@ static void uhc_stm32_ch_release(const struct device *dev, uint8_t ch)
+ 
+ 	k_work_cancel_delayable(&chan->retry_work);
+ 	chan->retry = false;
++	chan->defer_in = false;
+ 	chan->ep = 0;
+ 	chan->xfer = NULL;
+ 	priv->used_channels &= ~BIT(ch);
+@@ -363,7 +377,19 @@ static uint8_t uhc_stm32_ep_type(const struct uhc_transfer *const xfer)
+ static int uhc_stm32_submit(struct uhc_stm32_data *priv, uint8_t ch, uint8_t dir, uint8_t ep_type,
+ 			    uint8_t token, uint8_t *buf, uint16_t len)
+ {
+-	if (HAL_HCD_HC_SubmitRequest(&priv->hcd, ch, dir, ep_type, token, buf, len, 0) != HAL_OK) {
++	/* Serialize the mapping check and the short DRD register update
++	 * with the disconnect ISR. Never wait or log with IRQs locked.
++	 */
++	unsigned int key = irq_lock();
++	HAL_StatusTypeDef status;
++
++	if (!atomic_get(&priv->online)) {
++		irq_unlock(key);
++		return -ECONNRESET;
++	}
++	status = HAL_HCD_HC_SubmitRequest(&priv->hcd, ch, dir, ep_type, token, buf, len, 0);
++	irq_unlock(key);
++	if (status != HAL_OK) {
+ 		return -EIO;
+ 	}
+ 
+@@ -689,6 +715,14 @@ static int uhc_stm32_data_start(const struct device *dev, struct uhc_transfer *c
+ 	}
+ 
+ 	chan->xfer = xfer;
++	if (chan->defer_in) {
++		/* The failed request was already returned to its owner. Only
++		 * delay the next request, never replay a partial transfer.
++		 */
++		chan->defer_in = false;
++		uhc_stm32_ch_schedule_retry(chan, K_MSEC(10));
++		return 0;
++	}
+ 	err = uhc_stm32_data_submit(priv, ch, xfer);
+ 	if (err != 0) {
+ 		chan->xfer = NULL;
+@@ -745,6 +779,7 @@ static void uhc_stm32_data_handle_event(const struct device *dev, uint8_t ch, bo
+ 		uhc_stm32_data_finish(dev, chan, -EPIPE);
+ 		return;
+ 	default:
++		chan->defer_in = USB_EP_DIR_IS_IN(xfer->ep);
+ 		LOG_ERR("ep 0x%02x error ch%u urb%u ErrCnt%u", xfer->ep, ch, urb,
+ 			priv->hcd.hc[ch].ErrCnt);
+ 		uhc_stm32_data_finish(dev, chan, -EIO);
+@@ -762,6 +797,11 @@ static void uhc_stm32_ch_handle_event(const struct device *dev, uint8_t ch)
+ 	struct uhc_stm32_chan *chan = &priv->ch[ch];
+ 	const bool resubmit = chan->retry;
+ 
++	/* A stale channel bit must not bypass a newly scheduled retry. */
++	if (resubmit && k_work_delayable_is_pending(&chan->retry_work)) {
++		return;
++	}
++
+ 	chan->retry = false;
+ 
+ 	if (ch == UHC_STM32_CTRL_OUT_CHNUM || ch == UHC_STM32_CTRL_IN_CHNUM) {
+@@ -802,7 +842,9 @@ static void uhc_stm32_submit_pending(const struct device *dev)
+ 		}
+ 
+ 		if (err != 0) {
+-			LOG_ERR("cannot start xfer ep 0x%02x (%d)", xfer->ep, err);
++			if (err != -ECONNRESET) {
++				LOG_ERR("cannot start xfer ep 0x%02x (%d)", xfer->ep, err);
++			}
+ 			uhc_xfer_return(dev, xfer, err);
+ 		}
+ 	}
+@@ -830,8 +872,19 @@ static void uhc_stm32_dequeue_cancelled(const struct device *dev)
+ 			}
+ 
+ 			/* Control stages may run on the other EP0 channel. */
+-			HAL_HCD_HC_Halt(&priv->hcd,
+-					(ch == UHC_STM32_CTRL_OUT_CHNUM) ? priv->ctrl_ch : ch);
++			unsigned int key = irq_lock();
++
++			if (atomic_get(&priv->online)) {
++				HAL_HCD_HC_Halt(&priv->hcd,
++						ch == UHC_STM32_CTRL_OUT_CHNUM ? priv->ctrl_ch : ch);
++			}
++			irq_unlock(key);
++			if (ch == UHC_STM32_CTRL_OUT_CHNUM) {
++				struct uhc_stm32_chan *in = &priv->ch[UHC_STM32_CTRL_IN_CHNUM];
++
++				k_work_cancel_delayable(&in->retry_work);
++				in->retry = false;
++			}
+ 			k_work_cancel_delayable(&chan->retry_work);
+ 			chan->retry = false;
+ 			chan->xfer = NULL;
+@@ -857,7 +910,7 @@ static void uhc_stm32_handle_removed(const struct device *dev)
+ 		uhc_stm32_ch_release(dev, ch);
+ 	}
+ 
+-	/* A NAK retry may have re-armed a channel during the debounce window. */
++	/* Also halt channels on a software disable. */
+ 	uhc_stm32_halt_phy_channels(priv);
+ 
+ 	SYS_DLIST_FOR_EACH_CONTAINER_SAFE(&data->ctrl_xfers, xfer, tmp, node) {
+@@ -897,25 +950,43 @@ static void uhc_stm32_thread(void *p1, void *p2, void *p3)
+ 
+ 		uhc_lock_internal(dev, K_FOREVER);
+ 
+-		if ((events & UHC_STM32_EVT_REMOVED) != 0U) {
++		if ((events & UHC_STM32_EVT_REMOVED) != 0U &&
++		    atomic_clear(&priv->removal_pending)) {
+ 			uhc_stm32_handle_removed(dev);
+ 		}
+ 
+-		/* A connect debounced just before disable() must not be reported. */
+ 		if ((events & UHC_STM32_EVT_CONNECTED) != 0U && uhc_is_enabled(dev)) {
+-			uhc_stm32_handle_connected(dev);
++			unsigned int key = irq_lock();
++			bool ready = !atomic_get(&priv->removal_pending) &&
++				     !atomic_get(&priv->online) &&
++				     (priv->hcd.Instance->ISTR & USB_ISTR_DCON_STAT) != 0U;
++
++			if (ready) {
++				priv->hcd.HostState = HCD_HCD_STATE_CONNECTED;
++				atomic_set(&priv->online, 1);
++			}
++			irq_unlock(key);
++			if (ready) {
++				uhc_stm32_handle_connected(dev);
++			}
+ 		}
+ 
+-		for (uint8_t ch = 0; ch < UHC_STM32_NUM_CHNUM; ch++) {
+-			if ((events & UHC_STM32_EVT_CH(ch)) != 0U) {
+-				uhc_stm32_ch_handle_event(dev, ch);
+-			}
++		/* Keep queued requests owned until handle_removed cancels them. */
++		if (!atomic_get(&priv->online)) {
++			uhc_unlock_internal(dev);
++			continue;
+ 		}
+ 
+ 		if ((events & UHC_STM32_EVT_XFER) != 0U) {
+ 			uhc_stm32_dequeue_cancelled(dev);
+ 		}
+ 
++		for (uint8_t ch = 0; ch < UHC_STM32_NUM_CHNUM; ch++) {
++			if ((events & UHC_STM32_EVT_CH(ch)) != 0U) {
++				uhc_stm32_ch_handle_event(dev, ch);
++			}
++		}
++
+ 		uhc_stm32_submit_pending(dev);
+ 
+ 		uhc_unlock_internal(dev);
+@@ -1004,8 +1075,9 @@ static int uhc_stm32_disable(const struct device *dev)
+ 	struct uhc_stm32_data *priv = uhc_get_private(dev);
+ 	HAL_StatusTypeDef status;
+ 
+-	k_work_cancel_delayable(&priv->conn_work);
+ 	irq_disable(UHC_STM32_IRQ);
++	atomic_clear(&priv->online);
++	k_work_cancel_delayable(&priv->conn_work);
+ 
+ 	/* HAL_HCD_Stop() drops every channel mapping: fail what is outstanding
+ 	 * and report the device gone, as an unplug would.
+@@ -1108,6 +1180,10 @@ static int uhc_stm32_ep_enqueue(const struct device *dev, struct uhc_transfer *c
+ {
+ 	struct uhc_stm32_data *priv = uhc_get_private(dev);
+ 
++	if (!atomic_get(&priv->online)) {
++		return -ENODEV;
++	}
++
+ 	uhc_xfer_append(dev, xfer);
+ 	k_event_post(&priv->events, UHC_STM32_EVT_XFER);
+ 

@@ -1,12 +1,12 @@
 # IoT Edge — System Architecture
 
-**Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
-**Revision:** 0.6 — Persistent configuration  
-**Date:** 2026-12-07
+**Project:** IoT-Edge · Zephyr v4.5.0 + local USB host series · STM32 NUCLEO-H563ZI  
+**Revision:** USB host and cellular lifecycle  
+**Date:** 2026-12-14
 
 ## 1. Purpose and scope
 
-IoT-Edge is a modular embedded connectivity platform and a practical Zephyr learning project. It acquires device data, publishes telemetry and exposes a local web configuration interface. The current baseline is Ethernet/IPv4, a persistent configuration manager (RAM snapshots and Settings/NVS), HTTP server, MQTT client and persistent TCP client. Keep hardware acquisition, data representation, configuration and transport independent. See [documentation index](README.md) for source provenance and test scope.
+IoT-Edge is a modular embedded connectivity platform and a practical Zephyr learning project. It acquires device data, publishes telemetry and exposes a local web configuration interface. The current baseline includes onboard Ethernet and USB CDC-ECM over IPv4, a persistent configuration manager (RAM snapshots and Settings/NVS), HTTP server, MQTT client and persistent TCP client. Keep hardware acquisition, data representation, configuration and transport independent. See [documentation index](README.md) for source provenance and test scope.
 
 ## 2. Current architecture
 
@@ -36,7 +36,14 @@ flowchart TD
   MQTT --> NET[Zephyr sockets / Network Manager]
   HTTP --> NET
   TCP --> NET
-  NET --> ETH[Ethernet / DHCP / DNS]
+  NET --> ETH[Onboard Ethernet]
+  NET --> ECM[USB CDC-ECM]
+  SHELL --> MM[Modem Manager and AT Client]
+  MM --> PIPE[Modem Pipe and UART backend]
+  PIPE --> VS[Vendor Serial]
+  VS --> USB[USB Host and STM32 UHC]
+  ECM --> USB
+  USB --> TELIT[Telit modem]
 ```
 
 The JSON module is a synchronous codec, not a thread or a publisher; the Telemetry Manager owns publication. MQTT owns the broker session. HTTP reads providers directly for its dashboard responses. It does not consume the telemetry queue. TCP also owns its persistent socket and independently consumes encoded telemetry. Shared models in `data_types.h` are C declarations, not a global data store; both Telemetry and HTTP use the same GNSS model and central descriptor.
@@ -60,9 +67,11 @@ The JSON module is a synchronous codec, not a thread or a publisher; the Telemet
 | Telemetry Manager | Four independent reporting periods; Zbus publication | Runtime scheduling stress tests |
 | MQTT Client | DNS, connect, subscribe, poll, keepalive, QoS 0 publish, reconnect | Active-session config changes, real state reporting |
 | TCP Client | Persistent IPv4 session, reconnect, Zbus subscriber and newline framing | Target regression and receive parser |
-| HTTP Server | Embedded UI, status, GNSS, system info, seven config endpoints | Concurrency/security/resource tests |
+| HTTP Server | Embedded UI, status, GNSS, system info, service configuration endpoints | Concurrency/security/resource tests |
 | TCP Server / UDP / HTTP Client / FTP Client | Configuration contract only | Implement transport services |
-| Command Manager / SMF / cellular | Planned | Not yet implemented |
+| Modem Manager | USB host startup, pipe reopen, manual AT | SIM, registration and automatic AT handshake |
+| USB cellular data | CDC-ECM Ethernet interface, manual route selection | Active hotplug and DNS regression |
+| Command Manager / SMF | Deferred | Reconsider after network lifecycle work |
 
 ## 5. Configuration and IPC
 
@@ -77,6 +86,7 @@ The outbound Zbus channel carries bounded encoded JSON messages. Message Subscri
 | Context | Responsibility |
 |---|---|
 | Main | Initialization and startup error handling |
+| Modem worker | Own host startup, wait for Vendor Serial and drain the AT pipe |
 | Network management callbacks | Track default interface readiness |
 | Telemetry thread | Deadline-driven report generation |
 | MQTT thread | Own MQTT session and subscriber queue |
@@ -112,7 +122,9 @@ iot-edge/
     shell/shell_config.c
     system/system_info.c
     telemetry/telemetry_manager.c
-    connectivity/cellular.c
+    connectivity/cellular/modem_manager.c
+    connectivity/cellular/at_client.c
+    shell/shell_modem.c
   docs/
   CMakeLists.txt
   Kconfig
@@ -134,10 +146,10 @@ The embedded browser assets are generated into gzip include files at build time.
 | 7 | TCP Server / UDP / HTTP Client / FTP Client | Configuration ready, transport pending |
 | 8 | Command Manager | Deferred by project decision |
 | 9 | SMF / UART DMA | Planned learning topics |
-| 10 | Cellular PPP / USB Host / multiple interfaces | Planned |
+| 10 | USB Host and multiple interfaces | AT and ECM integrated. Policy stored. Automatic selection pending |
 | 11 | Security, watchdog, diagnostics, FOTA | Planned |
 
-See [TCP Client](09_tcp_client.md) for the implemented lifecycle and [JSON Schema](08_json_schema.md) for the shared model refactoring. The next development topic is Service State Reporting (start with MQTT lifecycle status). Finish outstanding persistence acceptance checks separately. Factory reset is deferred by project decision.
+See [TCP Client](09_tcp_client.md) for the implemented lifecycle and [JSON Schema](08_json_schema.md) for the shared model refactoring. Next implement the [Network Manager and Modem Manager plan](16_manager_roadmap.md). Finish outstanding persistence acceptance checks separately. Factory reset is deferred by project decision.
 
 ## 9. Target architecture and historical illustrations
 

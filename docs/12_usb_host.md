@@ -1,7 +1,7 @@
 # 12 — USB Host
 
 **Project:** IoT-Edge · STM32 NUCLEO-H563ZI · Zephyr v4.5.0 · SDK 1.0.1  
-**Updated:** 2026-12-12  
+**Updated:** 2026-12-14  
 **Scope:** USB host infrastructure, dependency integration, hardware configuration and STM32 HAL correction. Cellular class drivers and application integration are described in [13 — Cellular Modem Integration](13_cellular_modem_integration.md).
 
 ## 1. Components and source provenance
@@ -11,8 +11,8 @@ USB Host is not a single driver. The host stack enumerates devices and manages c
 | Component | Origin / how integrated | Main location | Local changes |
 |---|---|---|---|
 | USB Host Stack | Already present in Zephyr v4.5.0; no replacement stack imported | `subsys/usb/host/` | Class build registration and imported ECM prerequisites |
-| STM32 USB Host Controller (UHC) | [Zephyr PR #125381](https://github.com/zephyrproject-rtos/zephyr/pull/125381); transferred from earlier POC | `drivers/usb/uhc/uhc_stm32.c` | Build and Devicetree integration |
-| STM32 HAL HCD / LL USB | Existing `hal_stm32` dependency at `c9550199` | `stm32cube/stm32h5xx/drivers/src/` | DRD_FS OUT DATA PID correction in HCD; no LL USB edit in reviewed diff |
+| STM32 USB Host Controller (UHC) | [Zephyr PR #125381](https://github.com/zephyrproject-rtos/zephyr/pull/125381); transferred from earlier POC | `drivers/usb/uhc/uhc_stm32.c` | Build, Devicetree, disconnect gate and retry pacing |
+| STM32 HAL HCD / LL USB | Existing `hal_stm32` dependency at `c9550199` | `stm32cube/stm32h5xx/drivers/src/` | DRD_FS OUT PID, unmapped channel and IN buffer guards in HCD. LL USB unchanged |
 | USB Vendor Serial | [Zephyr PR #99173](https://github.com/zephyrproject-rtos/zephyr/pull/99173); transferred from POC | `subsys/usb/host/class/usbh_vendor_serial.c` | Telit filters, AT interface selection, transfer API adaptation, RX resubmit error reporting |
 | CDC-ECM | [Zephyr PR #100289](https://github.com/zephyrproject-rtos/zephyr/pull/100289); three cherry-picks | `subsys/usb/host/class/usbh_cdc_ecm.c` | Ethernet API adaptation, Telit IAD match, multicast fallback, RX pool/ownership changes |
 | Application | IoT-Edge | `src/connectivity/cellular/`, `src/shell/` | Modem lifecycle and AT path; native network stack for ECM |
@@ -41,7 +41,7 @@ The original v4.3.0 manifest was migrated to v4.5.0, and the SDK to 1.0.1. The t
 | `978a90ef13a` | USB string descriptor helpers; cherry-pick of `52aea71cff6` |
 | `11a85577446` | CDC notification structures; cherry-pick of `54b5d04427d` |
 | `7575a57773b` | CDC-ECM host class; cherry-pick of `764cd564af0` |
-| Working tree | Telit ECM adaptations and Vendor Serial RX error reporting |
+| Working tree | ECM and serial lifetime, UART backend, UHC disconnect handling |
 
 ![Integration history](assets/usb_host/integration_history.svg)
 
@@ -55,7 +55,7 @@ The original v4.3.0 manifest was migrated to v4.5.0, and the SDK to 1.0.1. The t
 | PR #125381 | `f66a1e73ed263082ca91aac9a11b5fa2e0868e4e` | Sample host configuration and PG6 overlay |
 | PR #99173 | `a61f009efff4f4b63167ed83c1b2112fab566e1e` | Vendor Serial class in POC |
 
-The STM32 UHC source carries Hamza Bahri's copyright; Vendor Serial carries Linumiz's copyright. Preserve copyright and SPDX headers. The temporary HAL revision was `2fd0502d`; the target retains `c9550199` with a small HCD patch.
+The STM32 UHC source carries Hamza Bahri's copyright; Vendor Serial carries Linumiz's copyright. Preserve copyright and SPDX headers. The temporary HAL revision was `2fd0502d`; the target retains `c9550199` with two HCD changes.
 
 ### 2.2. Initial integration file inventory
 
@@ -154,20 +154,38 @@ The change is in the existing HAL, not a HAL version replacement. Control-transf
 
 A separate possible issue remains in the imported UHC driver: a software OUT NAK retry may restart the whole buffer after some bytes have already been accepted. This is not the DATA PID defect and has not been reproduced or corrected.
 
-## 6. Cleanup, validation and maintenance
+## 6. Disconnect and interrupt safety
 
-Temporary per-transfer logs were removed from the reviewed ECM and Vendor Serial source. Original driver diagnostics and state/error logs remain. The HAL diff contains no new debug logging. `CONFIG_USBH_LOG_LEVEL_INF=y` and `CONFIG_USBH_CDC_ECM_LOG_LEVEL_INF=y` replace the explicit DBG overrides. The older runtime logs in the development session can still contain per-frame diagnostics; they do not establish that the current flash image matches the cleaned source.
+The same device address and endpoint numbers can recur after reconnection. The USB class checks the actual transfer slot and its session before using the attached device. The controller must independently protect its hardware mapping because interrupt processing occurs before the class callback.
 
-| Validation | State |
-|---|---|
-| Full-speed enumeration and class matching | Observed on target |
-| AT pipe open and manual AT responses | Observed during development |
-| ECM carrier UP and DHCP | Observed on target |
-| Larger OUT traffic after HAL fix | Observed during development |
-| Final pristine build / all source changes committed | Not established in supplied evidence |
-| USB Device regression and repeated hotplug | Pending |
-| NAK after partial transfer, cancel/reconnect stress | Pending |
+```mermaid
+sequenceDiagram
+    participant H as STM32 HAL
+    participant U as UHC worker
+    participant S as USB host
+    participant C as Serial and ECM
+    H->>U: Disconnect ISR clears online and halts channels
+    Note over H,U: Debounce delays notification, admission is closed
+    U->>U: Cancel retries and release channel bindings
+    U->>S: Return outstanding requests with ECONNRESET
+    U->>S: Report device removal
+    S->>C: Deliver completions and release old session
+    opt Stable reconnect
+        U->>S: Report connection after removal
+        S->>C: Probe classes with fresh transfers
+    end
+```
 
-Keep the application, Zephyr and HAL revisions separate. A Git commit in IoT-Edge does not preserve modifications in dependency repositories. Before distributing, record exact base revisions, review `git diff --check` and `git status --short`, retain the initial integration and ECM prerequisite commits, and export the final reviewed local changes for each dependency. Do not rely on `west update` to restore uncommitted local modifications. No patch archive is included with this documentation update.
+### HAL guards
 
-**References:** [Zephyr USB Host documentation](https://docs.zephyrproject.org/latest/connectivity/usb/host/usb_host.html); local integration review, HAL source/diff, ECM source and runtime logs. See [Chapter 13](13_cellular_modem_integration.md) for the Telit-specific class integration and network behavior.
+A pending transaction may have no logical channel after teardown. HAL can return `0xFF`. Masking this value to four bits would select slot 15. Patch 12 checks the sentinel first in both IN and OUT handlers, disables the affected direction and clears the interrupt condition. No completion is attributed to an unknown owner. On the single-buffer IN path, non-empty data requires a valid pointer and enough remaining length before the PMA copy. Invalid input reports a transfer error. Zero-length status packets remain legal.
+
+### Controller admission and timing
+
+Patch 13 separates the immediate disconnect edge from the debounced removal event. The ISR clears `online` and halts physical channels. Enqueue rejects offline work with `-ENODEV`. Short IRQ-protected sections cover HAL channel open, submission and cancellation register access. The worker processes removal before a simultaneous settled reconnect and handles cancellations before channel events.
+
+After a terminal data IN error, the failed request returns to its owner. The next IN request on the channel waits 10 ms using the existing delayed work. The delay does not apply to normal successful traffic. It limits rapid class resubmission during unplug. It does not guarantee recovery from persistent errors. No new thread or heap-backed retry queue was introduced.
+
+### Reproduction and limits
+
+The companion `patches.zip` contains 14 numbered patches and a manifest. HAL takes 08 and 12. Zephyr takes the remaining files, including the async modem backend under `subsys/modem/backends/`. Use the package README for exact export and clean installation. Keep the original dependency repositories until an exact export succeeds. See [fault addresses and acceptance tests](15_usb_validation.md) and [class ownership](13_cellular_modem_integration.md).

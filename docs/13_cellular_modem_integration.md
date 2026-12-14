@@ -1,7 +1,7 @@
 # 13 — Cellular Modem Integration
 
 **Project:** IoT-Edge · STM32 NUCLEO-H563ZI · Telit LE910C4-WWX · Zephyr v4.5.0  
-**Updated:** 2026-12-12  
+**Updated:** 2026-12-14  
 **Status:** Manual USB AT and native CDC-ECM IP connectivity implemented. Automatic cellular network selection and full end-to-end regression remain open.
 
 ## 1. Architecture and integrated dependencies
@@ -10,10 +10,10 @@
 |---|---|---|
 | USB Host Stack | Native Zephyr v4.5.0 | Enumeration, configuration, class matching, transfer management |
 | STM32 UHC | PR #125381, local `fc5c4f7767c` | USB_DRD_FS controller operations |
-| STM32 HAL HCD | Existing `hal_stm32` `c9550199`, local DATA PID fix | Low-level USB transfer execution |
+| STM32 HAL HCD | Existing `hal_stm32` `c9550199`, local DATA PID and channel guards | Low-level USB transfer execution |
 | Vendor Serial | PR #99173, local `fc5c4f7767c` plus Telit adaptations | Virtual asynchronous UART `usbh_vs_0` |
 | CDC-ECM | PR #100289, three local cherry-picks plus Telit adaptations | Native Ethernet `net_if` over USB |
-| Modem subsystem | Native Zephyr Modem Pipe and UART backend | Asynchronous AT transport abstraction |
+| Modem subsystem | Zephyr Modem Pipe and modified async UART backend | Asynchronous AT transport abstraction |
 | Network subsystem | Native Zephyr networking | Ethernet, IPv4, DHCP, DNS, TCP, UDP and sockets |
 | IoT-Edge | Application code | Modem lifecycle, shell, telemetry and services |
 
@@ -91,14 +91,15 @@ The reviewed configuration uses 128-byte fixed network buffer fragments (generat
 
 ### 4.1. Lifecycle
 
-![Modem lifecycle](assets/cellular_modem_integration/startup.svg)
+The worker owns one host startup and a sequence of pipe sessions.
 
-| State | Action |
+| Phase | Implementation |
 |---|---|
-| INIT | Bind `usbh_vs_0`, initialize/enable USB Host, initialize UART backend, attach AT Client |
-| WAIT_CONNECTION | Try `modem_pipe_open_async()`; retry after 1000 ms until pipe open |
-| READY | Wait on RX semaphore and drain available modem data; return to WAIT_CONNECTION on pipe closure |
-| ERROR | Attempt host disable/shutdown, wait 500 ms and return to INIT; retry shutdown on failure |
+| Bind | Look up `usbh_vs_0` and check the controller. Initialize the UART backend and attach the pipe once. |
+| Start | Initialize USB Host, accept an existing initialization and retry failed enable attempts every 500 ms. Binding, backend or host-init failure exits the worker and clears the started flag. |
+| Wait | Block in `usbh_vs_wait_ready()`. Open the pipe under the modem session lock. |
+| Receive | Drain pending RX after a semaphore wake. A pipe close clears the receiver and wakes the worker. |
+| Reopen | Delay 500 ms and return to waiting, including after RX failure. Ordinary unplug leaves the USB host running. |
 
 The worker is preemptive priority 7 with a 3072-byte stack. UART backend RX is 1024 bytes (raised from 128 to accommodate longer responses); TX is 128 bytes. The AT Client uses separate 128-byte command and receive chunks. These are current configured values, not minimum proven capacities.
 
@@ -110,7 +111,7 @@ The pipe's OPENED/CLOSED state is tracked atomically. `modem_manager_is_ready()`
 
 `at_client_send()` validates the command, rejects CR/LF within the command, accepts at most 127 bytes, appends one CR and calls `modem_pipe_transmit()` once. A non-waiting mutex protects submission; a spinlock protects the callback/context pair. Short writes return an error and are not blindly retransmitted. Submission success is not a final modem `OK`.
 
-The pipe event callback only sets flags or signals a binary semaphore. The modem worker waits without busy polling, drains available bytes, and invokes the receive callback outside the spinlock. The shell assembles response lines in a 256-byte buffer and prints long lines in chunks. The current implementation supports one manual command at a time; it has no full AT transaction parser, final-result timeout, automatic command retry or URC dispatcher. The last receiver can also display subsequent unsolicited data.
+The pipe event callback updates readiness, clears stale receiver state on closure and wakes the worker. The modem worker waits without busy polling, drains available bytes, and invokes the receive callback outside the spinlock. The shell assembles response lines in a 256-byte buffer and prints long lines in chunks. The implementation retains one receiver and serializes submission. A later accepted command can replace that receiver before a final response arrives. There is no full AT transaction parser, final-result timeout, automatic command retry or URC dispatcher. The last receiver can also display subsequent unsolicited data.
 
 ### 4.3. Direct AT syntax
 
@@ -145,11 +146,15 @@ Imported class: `subsys/usb/host/class/usbh_vendor_serial.c`. It presents the US
 | Restrict these Telit devices to interface 1 | Avoid selecting DIAG or the secondary port |
 | Preserve original generic vendor class filter | Retain original matching behavior for other supported devices |
 | Replace obsolete `usbh_xfer_free()` calls with `uhc_xfer_unref()` | Compatibility with the target host API |
-| Report failed `submit_rx()` resubmission | Do not silently hide failure; does not itself recover RX |
+| Readiness and cancellation | Wait for the serial binding, invalidate old USB references and handle late callbacks |
+| RX zero length | Re-arm an active receive while preserving UART buffer ownership |
+| TX and RX | USB transfers own copies. Match callbacks against the active transfer before accessing UART state. |
 
-The driver uses `find_bulk_endpoints()`, `submit_rx()`, `submit_tx()`, `rx_cb()` and `tx_cb()` to bridge USB transfers to UART events. The application uses the native UART modem backend. Data movement within this class is not zero-copy: received bytes are copied into UART buffers, and transmit bytes into a USB buffer.
+### 5.2. Shared async UART backend
 
-Known risks in the imported implementation: successful zero-length RX may not re-arm the transfer, RX disable and TX abort do not explicitly cancel the outstanding USB transfer, and reconnect can expose stale callbacks. These were identified during review but not changed without targeted validation.
+Patch 10 edits `subsys/modem/backends/modem_backend_uart_async.c`. An OPENING bit guards event ordering. A close is queued once after TX, RX and both buffer-use bits are idle. A rejected buffer handoff releases the reservation. These changes affect other users of the same backend, so regression checks must include ordinary UART operation.
+
+The application-side `modem_manager.c` and `at_client.c` belong in the application repository. In particular, `usbh_vs_wait_ready()` must be provided by the matching Vendor Serial implementation.
 
 ## 6. CDC-ECM host class integration
 
@@ -173,7 +178,7 @@ The main driver is `subsys/usb/host/class/usbh_cdc_ecm.c`. The imports include p
 | `eth_api` | `DEVICE_API(ethernet, eth_api)` | `static const struct ethernet_api eth_api` for target API compatibility |
 | `set_multicast_filters()` | Multicast request failure can abort setup | On `-EPIPE`, select all-multicast and clear selective multicast; retain warning |
 | `usbh_cdc_ecm_probe()` | Reject descriptor maximum above normal frame limit | Accept maximum up to 16384-byte RX capacity |
-| `forward_received_pkt()` | Attach USB buffer to network packet (zero-copy) | Validate frame bounds, allocate native network packet, copy and forward |
+| `copy_rx_frame()` | Attach USB buffer to network packet (zero-copy) | Validate frame bounds, allocate native network packet, copy and forward |
 | `bulk_in_req_cb()` | Detach forwarded buffer, allocate replacement | Reset and reuse the transfer's own RX buffer |
 | `USBH_CDC_ECM_DEVICE_DEFINE` | RX pool count = pipeline depth + network RX packet count | RX pool count = pipeline depth, size = 16384 bytes |
 | `parse_notifications()` | Existing carrier handling | Preserve handling; retain UP/DOWN state logs |
@@ -186,32 +191,23 @@ The multicast fallback applies to an ECM request that stalls, not solely a Telit
 
 The modem advertises `wMaxSegmentSize = 16384`, while Zephyr exposes MTU 1500. The original ECM driver rejected the advertised maximum and provisioned a zero-copy buffer pool sized for Ethernet frames. Its successful RX path used `net_pkt_append_buffer(pkt, buf)` and transferred the USB buffer to the network stack. It then detached that buffer from the USB transfer and allocated a replacement.
 
-At RX pipeline depth 1 and `CONFIG_NET_PKT_RX_COUNT=16`, the original count is 17. Enlarging every buffer to 16 KiB would exceed the MCU's 256 KiB SRAM before accounting for anything else.
+At RX pipeline depth 1 and `CONFIG_NET_PKT_RX_COUNT=16`, the original count is 17. Enlarging every buffer to 16 KiB would consume 272 KiB of payload storage alone. Use the linker map for actual region limits and overhead.
 
 | RX pool design | Data bytes (excluding overhead and other pools) |
 |---|---:|
-| Original, 17 × 1514 | 25,138 B (24.55 KiB) |
+| Original, 17 × 1514 | 25,738 B (25.13 KiB) |
 | Original count with 16 KiB per buffer | 278,528 B (272 KiB) |
 | Current, 1 × 16 KiB | 16,384 B (16 KiB) |
 
-The current implementation keeps the large USB buffer in the transfer and copies each valid Ethernet frame to standard network fragments:
+The transfer retains its large USB buffer. Under the I/O lock, the bulk IN callback verifies slot identity, records the generation and copies a valid frame into a native packet with nonblocking allocation. It resets and resubmits the USB buffer, releases the lock, then checks generation before calling `net_recv_data()`. A rejected packet is unreferenced. If resubmission loses the disconnect race, patch 14 also frees the independent packet copy.
 
-```c
-pkt = net_pkt_rx_alloc_with_buffer(host_data->iface, buf->len,
-                                   AF_UNSPEC, 0, K_NO_WAIT);
-/* Check allocation before proceeding. */
-ret = net_pkt_write(pkt, buf->data, buf->len);
-/* Check write result, then submit to the network stack. */
-ret = net_recv_data(host_data->iface, pkt);
-```
-
-On allocation/write/forward failure, the relevant network packet is released as needed; the USB buffer remains transfer-owned. The completion callback resets and re-enqueues the USB buffer, provided the transfer remains active. The driver drops frames shorter than an Ethernet header or larger than the device's advertised maximum or `NET_ETH_MAX_FRAME_SIZE`. The TX pool retains the standard Ethernet frame capacity.
+Stopping forwarding increments the generation and detaches slots before asynchronous dequeue. The completion owns final release of the class reference. A failed initial enqueue has no completion and the submitter must release its own allocation. RX accepts only frames from Ethernet header length through the lesser of the descriptor maximum and `NET_ETH_MAX_FRAME_SIZE`.
 
 This avoids a 17-buffer large USB pool but introduces copying and a dependency on availability of native network buffers. It does **not** implement jumbo frames or aggregated Ethernet frame parsing. Whether a smaller USB transfer buffer is sufficient for this modem has not been proven. Throughput, queue pressure, long-running ownership and hotplug behavior require regression testing. Do not describe this as the only possible solution or a proven performance improvement.
 
 ### 6.4. TX and link handling
 
-The Ethernet API provides interface initialization, start/stop, capabilities, configuration and send. The TX path copies a network packet to a USB buffer and submits it on bulk OUT endpoint `0x04`; the existing ZLP path terminates transfers whose nonzero length is a multiple of endpoint MPS when required. The STM32 HAL correction in Chapter 12 ensures the PID follows the OUT toggle between packets. ECM network connection notifications control carrier state. Link UP alone does not configure IPv4 or select a route.
+A TX slot remains occupied through a required terminating zero-length packet. A generation check rejects a send that crossed a session change during copying. The Ethernet API provides interface initialization, start/stop, capabilities, configuration and send. The TX path copies a network packet to a USB buffer and submits it on bulk OUT endpoint `0x04`; the existing ZLP path terminates transfers whose nonzero length is a multiple of endpoint MPS when required. The STM32 HAL correction in Chapter 12 ensures the PID follows the OUT toggle between packets. ECM network connection notifications control carrier state. Link UP alone does not configure IPv4 or select a route.
 
 ## 7. Native networking and operation
 
@@ -223,12 +219,13 @@ Representative manual procedure for the observed interface layout:
 
 ```text
 net iface
+net iface default 2
 net dhcpv4 client start 2
 net iface
-net iface default 2
+net dns
 ```
 
-Use the interface number reported by `net iface`. Start DHCP only when appropriate; changing the default interface changes route selection. Verify link, address, gateway, DNS and application destinations separately. The latest supplied boot shows ECM carrier UP, DHCP initially disabled on interface 2, and the default interface still 1. Manual DHCP then succeeds on the first attempt:
+Use the interface number reported by `net iface`. Start DHCP only when appropriate; changing the default interface changes route selection. Verify link, address, gateway, DNS and application destinations separately. An earlier diagnostic boot showed ECM carrier UP, DHCP initially disabled on interface 2, and the default interface still 1. Manual DHCP then succeeds on the first attempt:
 
 | ECM parameter | Observed value |
 |---|---|
@@ -239,33 +236,8 @@ Use the interface number reported by `net iface`. Start DHCP only when appropria
 | Advertised maximum segment | 16384 bytes |
 | Carrier | ON |
 
-The supplied post-DHCP output still reports default interface 1. This is a snapshot of configuration, not a diagnosis of the current MQTT problem. MQTT and TCP services read persistent configuration restored from NVS, which can override the default JSON values (including broker host and destination). The source default broker was changed from `test.mosquitto.org` to `broker.emqx.io`; the actual active broker must be checked from runtime configuration.
+Select the observed ECM interface before DHCP in this manual setup. The app currently filters events against the selected default. Persisted MQTT and TCP settings may override defaults. During the successful MQTT captures the broker was `broker.emqx.io:1883`. The private TCP target timed out even while MQTT worked.
 
-## 8. Validation evidence and remaining work
+## 8. What remains open
 
-| Test | Evidence / status |
-|---|---|
-| USB enumeration, AT and ECM class binding | Observed (PID 1033, interfaces 1 and 3) |
-| Manual AT responses including long response | Observed in development session |
-| ECM carrier transitions | DOWN then UP observed |
-| DHCP on ECM | Bound, first attempt in supplied latest log |
-| External ICMP / DNS / TCP connection | Successful examples observed after HAL fix; not universal coverage |
-| MQTT publish calls | Earlier supplied log reports GNSS and sensor publish; subscriber delivery not established |
-| MQTT after latest reboot | No received message reported; unresolved |
-| Application TCP destination | Earlier timeout `-116`; end-to-end service not validated |
-| Final cleaned image | Source reviewed; final build/flash identity not independently established |
-| Repeated disconnect/reconnect, partial NAK, throughput | Pending |
-| Ethernet/HTTP GET and PUT/NVS regression | Final regression pending |
-
-Earlier per-packet ECM logs reflect a debug image and must not be treated as a new failure of log cleanup without matching source/build evidence. The latest boot excerpt shows state logs and no packet-by-packet trace in the shown interval. Do not equate a local MQTT publish log with broker or subscriber delivery.
-
-## 9. Roadmap
-
-1. Verify the cleaned build, active configuration and end-to-end network services; preserve current source before further changes.
-2. Add event-driven DHCP and route policy for Ethernet and cellular interfaces in Network Manager, including loss/recovery handling.
-3. Add automatic modem initialization, SIM/APN/registration checks and a unified AT transaction dispatcher; Modem Chat is a candidate, not a second simultaneous Pipe consumer.
-4. Address confirmed Vendor Serial lifecycle and UHC retry defects with targeted regression tests.
-5. Measure stack/RAM and throughput; reconsider the ECM RX strategy only with evidence of modem framing behavior.
-6. Preserve dependency revisions and export reproducible patches after validation; keep documentation aligned with implemented behavior.
-
-**References:** [Chapter 12 — USB Host](12_usb_host.md), local application and driver diffs, reviewed ECM source, runtime enumeration/DHCP and earlier development logs. This chapter does not claim independent testing of the final working tree or an MQTT root-cause analysis.
+The SIM-free run showed pipe reopening and initial AT commands occasionally without an immediate OK. No ECM carrier came up in that capture. A separate powered SIM test showed DNS timeouts after a modem power cycle. [Chapter 15](15_usb_validation.md) separates these observations and documents the missing evidence. [Chapter 16](16_manager_roadmap.md) assigns DHCP and default-interface control to the future Network Manager.
