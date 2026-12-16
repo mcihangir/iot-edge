@@ -24,11 +24,15 @@ static int cmd_config_show(const struct shell *shell,
                            size_t argc,
                            char **argv)
 {
-    struct network_config network;
-    struct telemetry_config telemetry;
-    struct tcp_client_config client;
-    struct tcp_server_config server;
-    struct mqtt_client_config mqtt;
+    /* Reuse the stack space for each service snapshot. */
+    union {
+        struct network_config network;
+        struct telemetry_config telemetry;
+        struct tcp_client_config client;
+        struct tcp_server_config server;
+        struct mqtt_client_config mqtt;
+        struct ftp_client_config ftp;
+    } snapshot;
     int ret;
 
     ARG_UNUSED(argv);
@@ -37,82 +41,86 @@ static int cmd_config_show(const struct shell *shell,
         return -EINVAL;
     }
 
-    ret = config_get(CONFIG_NETWORK_POLICY, &network, sizeof(network));
+    shell_print(shell, "Runtime Configuration");
+
+    ret = config_get(CONFIG_NETWORK_POLICY, &snapshot.network, sizeof(snapshot.network));
     if (ret != 0) {
-        shell_error(shell, "Network read failed: %d", ret);
+        shell_error(shell, "Network policy read failed: %d", ret);
         return ret;
     }
+    shell_print(shell, "\nNetwork policy:");
+    shell_print(shell, "  Ethernet: enabled=%s priority=%d", snapshot.network.ethernet.enabled ? "true" : "false", (int)snapshot.network.ethernet.priority);
+    shell_print(shell, "  Wi-Fi: enabled=%s priority=%d", snapshot.network.wifi.enabled ? "true" : "false", (int)snapshot.network.wifi.priority);
+    shell_print(shell, "    SSID: %s", snapshot.network.wifi.ssid);
+    shell_print(shell, "    Security: %s", snapshot.network.wifi.security);
+    shell_print(shell, "    Password: %s", snapshot.network.wifi.password[0] ? "set" : "empty");
+    shell_print(shell, "  Cellular: enabled=%s priority=%d", snapshot.network.cellular.enabled ? "true" : "false", (int)snapshot.network.cellular.priority);
 
-    ret = config_get(CONFIG_TELEMETRY, &telemetry, sizeof(telemetry));
+    shell_print(shell, "    APN: %s", snapshot.network.cellular.apn);
+    shell_print(shell, "    Username: %s", snapshot.network.cellular.username);
+    shell_print(shell, "    Password: %s", snapshot.network.cellular.password[0] ? "set" : "empty");
+    shell_print(shell, "    Authentication: %s", snapshot.network.cellular.authentication);
 
+    ret = config_get(CONFIG_TELEMETRY, &snapshot.telemetry, sizeof(snapshot.telemetry));
     if (ret != 0) {
         shell_error(shell, "Telemetry read failed: %d", ret);
         return ret;
     }
+    shell_print(shell, "\nTelemetry:");
+    shell_print(shell, "  Enabled: %s", snapshot.telemetry.enabled ? "true" : "false");
+    shell_print(shell, "  GNSS Interval: %d ms", (int)snapshot.telemetry.gnss_interval_ms);
+    shell_print(shell, "  Sensors Interval: %d ms", (int)snapshot.telemetry.sensors_interval_ms);
+    shell_print(shell, "  IO Interval: %d ms", (int)snapshot.telemetry.io_interval_ms);
+    shell_print(shell, "  System Interval: %d ms", (int)snapshot.telemetry.system_interval_ms);
 
-    ret = config_get(CONFIG_TCP_CLIENT, &client, sizeof(client));
-
+    ret = config_get(CONFIG_TCP_CLIENT, &snapshot.client, sizeof(snapshot.client));
     if (ret != 0) {
         shell_error(shell, "TCP Client read failed: %d", ret);
         return ret;
     }
+    shell_print(shell, "\nTCP Client:");
+    shell_print(shell, "  Enabled: %s", snapshot.client.enabled ? "true" : "false");
+    shell_print(shell, "  Host: %s", snapshot.client.host);
+    shell_print(shell, "  Port: %d", (int)snapshot.client.port);
+    shell_print(shell, "  Connect Timeout: %d ms", (int)snapshot.client.connect_timeout_ms);
+    shell_print(shell, "  Reconnect Interval: %d ms", (int)snapshot.client.reconnect_interval_ms);
 
-    ret = config_get(CONFIG_TCP_SERVER, &server, sizeof(server));
-
+    ret = config_get(CONFIG_TCP_SERVER, &snapshot.server, sizeof(snapshot.server));
     if (ret != 0) {
         shell_error(shell, "TCP Server read failed: %d", ret);
         return ret;
     }
+    shell_print(shell, "\nTCP Server:");
+    shell_print(shell, "  Enabled: %s", snapshot.server.enabled ? "true" : "false");
+    shell_print(shell, "  Bind Address: %s", snapshot.server.bind_address);
+    shell_print(shell, "  Port: %d", (int)snapshot.server.port);
+    shell_print(shell, "  Max Clients: %d", (int)snapshot.server.max_clients);
 
-    ret = config_get(CONFIG_MQTT_CLIENT, &mqtt, sizeof(mqtt));
-
+    ret = config_get(CONFIG_MQTT_CLIENT, &snapshot.mqtt, sizeof(snapshot.mqtt));
     if (ret != 0) {
         shell_error(shell, "MQTT Client read failed: %d", ret);
         return ret;
     }
-
-    shell_print(shell, "Runtime Configuration");
-
-    shell_print(shell, "\nNetwork policy:");
-    shell_print(shell, "  Ethernet: enabled=%s priority=%d", network.ethernet.enabled ? "true" : "false", (int)network.ethernet.priority);
-    shell_print(shell, "  Wi-Fi: enabled=%s priority=%d", network.wifi.enabled ? "true" : "false", (int)network.wifi.priority);
-    shell_print(shell, "  Cellular: enabled=%s priority=%d", network.cellular.enabled ? "true" : "false", (int)network.cellular.priority);
-
-    shell_print(shell, "    APN: %s", network.cellular.apn);
-    shell_print(shell, "    Username: %s", network.cellular.username);
-    shell_print(shell, "    Password: %s", network.cellular.password[0] ? "set" : "empty");
-    shell_print(shell, "    Authentication: %s", network.cellular.authentication);
-
-    shell_print(shell, "\nTelemetry:");
-    shell_print(shell, "  Enabled: %s", telemetry.enabled ? "true" : "false");
-    shell_print(shell, "  GNSS Interval: %d ms", (int)telemetry.gnss_interval_ms);
-    shell_print(shell, "  Sensors Interval: %d ms", (int)telemetry.sensors_interval_ms);
-    shell_print(shell, "  IO Interval: %d ms", (int)telemetry.io_interval_ms);
-    shell_print(shell, "  System Interval: %d ms", (int)telemetry.system_interval_ms);
-
-    shell_print(shell, "\nTCP Client:");
-    shell_print(shell, "  Enabled: %s", client.enabled ? "true" : "false");
-    shell_print(shell, "  Host: %s", client.host);
-    shell_print(shell, "  Port: %d", (int)client.port);
-    shell_print(shell, "  Connect Timeout: %d ms", (int)client.connect_timeout_ms);
-    shell_print(shell, "  Reconnect Interval: %d ms", (int)client.reconnect_interval_ms);
-
-    shell_print(shell, "\nTCP Server:");
-    shell_print(shell, "  Enabled: %s", server.enabled ? "true" : "false");
-    shell_print(shell, "  Bind Address: %s", server.bind_address);
-    shell_print(shell, "  Port: %d", (int)server.port);
-    shell_print(shell, "  Max Clients: %d", (int)server.max_clients);
-
     shell_print(shell, "\nMQTT Client:");
-    shell_print(shell, "  Enabled: %s", mqtt.enabled ? "true" : "false");
-    shell_print(shell, "  Host: %s", mqtt.host);
-    shell_print(shell, "  Port: %d", (int)mqtt.port);
-    shell_print(shell, "  Client ID: %s", mqtt.client_id);
-    shell_print(shell, "  Publish Topic: %s", mqtt.publish_topic);
-    shell_print(shell, "  Subscribe Topic: %s", mqtt.subscribe_topic);
-    shell_print(shell, "  Keepalive: %d sec", (int)mqtt.keepalive_sec);
-    shell_print(shell, "  Reconnect Interval: %d ms", (int)mqtt.reconnect_interval_ms);
+    shell_print(shell, "  Enabled: %s", snapshot.mqtt.enabled ? "true" : "false");
+    shell_print(shell, "  Host: %s", snapshot.mqtt.host);
+    shell_print(shell, "  Port: %d", (int)snapshot.mqtt.port);
+    shell_print(shell, "  Client ID: %s", snapshot.mqtt.client_id);
+    shell_print(shell, "  Username: %s", snapshot.mqtt.username);
+    shell_print(shell, "  Password: %s", snapshot.mqtt.password[0] ? "set" : "empty");
+    shell_print(shell, "  Publish Topic: %s", snapshot.mqtt.publish_topic);
+    shell_print(shell, "  Subscribe Topic: %s", snapshot.mqtt.subscribe_topic);
+    shell_print(shell, "  Keepalive: %d sec", (int)snapshot.mqtt.keepalive_sec);
+    shell_print(shell, "  Reconnect Interval: %d ms", (int)snapshot.mqtt.reconnect_interval_ms);
 
+    ret = config_get(CONFIG_FTP_CLIENT, &snapshot.ftp, sizeof(snapshot.ftp));
+    if (ret != 0) {
+        shell_error(shell, "FTP Client read failed: %d", ret);
+        return ret;
+    }
+    shell_print(shell, "\nFTP Client:");
+    shell_print(shell, "  Username: %s", snapshot.ftp.username);
+    shell_print(shell, "  Password: %s", snapshot.ftp.password[0] ? "set" : "empty");
     return 0;
 }
 
@@ -125,7 +133,7 @@ static int cmd_config_show(const struct shell *shell,
  */
 static int cmd_config_get(const struct shell *shell, size_t argc, char **argv)
 {
-    char value[512];
+    char value[1024];
     int ret;
 
     if (argc == 2) {
@@ -173,11 +181,8 @@ static int cmd_config_set(const struct shell *shell, size_t argc, char **argv)
         return ret;
     }
 
-    if (strcmp(argv[1], "network") == 0 && strcmp(argv[2], "cellular.password") == 0) {
-        shell_print(shell, "network.cellular.password updated");
-    } else {
-        shell_print(shell, "%s.%s updated: %s", argv[1], argv[2], argv[3]);
-    }
+    /* Never echo user-supplied values, including credentials. */
+    shell_print(shell, "%s.%s updated", argv[1], argv[2]);
     return 0;
 }
 

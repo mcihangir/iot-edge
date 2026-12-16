@@ -12,6 +12,10 @@ The root version remains 1. CONFIG_NETWORK_POLICY is appended to the ID enum so 
 
 Priorities are integers from 1 through 255. Smaller values take precedence. Enabled interfaces must have distinct priorities. Disabled interfaces retain a valid priority. All three can be disabled. There is no DHCP field. The policy does not change the live network status endpoint.
 
+## Stored Wi-Fi profile
+
+The nested `wifi` object adds `ssid`, `password` and `security` to the existing policy. Only Ethernet and cellular participate in live selection. See [limits, shell examples and password handling](19_credentials.md).
+
 ## Cellular profile
 
 Validated profile updates wake the modem worker. Changing credentials or APN can interrupt connectivity. Use one HTTP PUT for a complete update.
@@ -42,7 +46,7 @@ config set network cellular.authentication pap
 config get network cellular.password
 ```
 
-Reset the board. With persistent configuration enabled, expect 4. Try setting cellular.priority to 1 with Ethernet enabled at 1. Expect rejection and a retained value of 4. Restore the original value after testing. Use an unused priority temporarily when swapping two enabled links in the shell. Whole-service reads have a 512-byte shell buffer. Read individual fields for larger records.
+Reset the board. With persistent configuration enabled, expect 4. Try setting cellular.priority to 1 with Ethernet enabled at 1. Expect rejection and a retained value of 4. Restore the original value after testing. Use an unused priority temporarily when swapping two enabled links in the shell. Whole-service reads have a 1024-byte shell buffer. Read individual fields for larger records.
 
 ## HTTP and web
 
@@ -52,7 +56,7 @@ GET /api/v1/config/network returns the policy without a network wrapper. The Net
 {"ethernet":{"priority":3},"cellular":{"priority":1}}
 ```
 
-Expect 204, then verify both values and untouched fields by GET. Invalid priority or enabled collision returns 400. The resource buffer is 768 bytes including the terminator. A request of 768 bytes or more returns 413. A successful save replaces only iot_edge/v1/network. Firmware defaults apply until a record is saved.
+Expect 204, then verify both values and untouched fields by GET. Invalid priority or enabled collision returns 400. The resource buffer is 1024 bytes including the terminator. A request of 1024 bytes or more returns 413. A successful save replaces only iot_edge/v1/network. Firmware defaults apply until a record is saved.
 
 For a profile update use the same endpoint and a nested partial body.
 

@@ -1,5 +1,7 @@
 # IoT-Edge Documentation
 
+See [Wi-Fi, MQTT and FTP credentials](19_credentials.md) for the current v1 schema, shell examples, masked partial updates and verification scope.
+
 **16 December 2026 · NUCLEO-H563ZI · Zephyr v4.5.0 plus local USB changes · Telit LE910C4-WWX**
 
 Start with the [release handoff](HANDOFF.md). See the [dependency kit](../patches/README.md) for new workspaces.

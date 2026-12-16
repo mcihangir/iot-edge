@@ -1,5 +1,7 @@
 # 04 — Shell Interface
 
+See [Wi-Fi, MQTT and FTP credentials](19_credentials.md) for the current v1 schema, shell examples, masked partial updates and verification scope.
+
 Use `config get network cellular.apn`, `config get network`, `config get network wifi.enabled` and `config set network wifi.enabled true`. See [network policy](14_network_config.md). Older command listings below show earlier versions.
 
 

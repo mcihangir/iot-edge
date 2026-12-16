@@ -1,6 +1,6 @@
 # 08 — Central JSON Schema
 
-Ethernet and Wi-Fi share a two-field descriptor. Cellular has a dedicated descriptor for enabled, priority, apn, username, password and authentication. See [network configuration](14_network_config.md).
+Ethernet has two fields. Wi-Fi has its own descriptor for enabled, priority, ssid, password and security. All fixed strings named `password` follow the [masking rules](19_credentials.md). Cellular has a dedicated descriptor for enabled, priority, apn, username, password and authentication. See [network configuration](14_network_config.md).
 
 
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  

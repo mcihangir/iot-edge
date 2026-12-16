@@ -34,6 +34,15 @@ struct network_interface_config {
     int32_t priority; /**< 1..255, lower values take precedence. */
 };
 
+/** @brief Stored Wi-Fi profile. No adapter is required to edit it. */
+struct wifi_config {
+    bool enabled;
+    int32_t priority;
+    char ssid[33];
+    char password[64];
+    char security[9]; /**< open, wpa2_psk or wpa3_sae. */
+};
+
 /** @brief Cellular policy and stored packet data profile. */
 struct cellular_config {
     bool enabled;
@@ -47,7 +56,7 @@ struct cellular_config {
 /** @brief Network selection policy, independent of live link state. */
 struct network_config {
     struct network_interface_config ethernet;
-    struct network_interface_config wifi;
+    struct wifi_config wifi;
     struct cellular_config cellular;
 };
 
@@ -101,6 +110,8 @@ struct mqtt_client_config {
     char host[128];                  /**< MQTT broker address. */
     int32_t port;                    /**< MQTT broker port. */
     char client_id[64];              /**< MQTT client identifier. */
+    char username[64];
+    char password[64];
     char publish_topic[128];         /**< Outbound message topic. */
     char subscribe_topic[128];       /**< Inbound message topic. */
     int32_t keepalive_sec;           /**< MQTT keepalive interval. */
@@ -124,6 +135,7 @@ struct ftp_client_config {
     char host[256];                  /**< FTP server address. */
     int32_t port;                    /**< FTP server port. */
     char username[64];               /**< FTP username. */
+    char password[64];
     bool passive_mode;              /**< Enable passive FTP mode. */
     int32_t connect_timeout_ms;      /**< Connection timeout. */
 };

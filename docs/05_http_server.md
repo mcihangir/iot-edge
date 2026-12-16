@@ -81,7 +81,7 @@ static int status_handler(struct http_client_ctx *client, enum http_data_status 
 | GET | `/api/v1/status` | Network, uptime, temperature, IP and reported states |
 | GET | `/api/v1/system/info` | Hardware/firmware identity |
 | GET | `/api/v1/gnss` | Simulated GNSS data |
-| GET/PUT | `/api/v1/config/network` | Network selection policy and cellular profile with masked password |
+| GET/PUT | `/api/v1/config/network` | Network policy, stored Wi-Fi and cellular profiles with masked passwords |
 | GET/PUT | `/api/v1/config/telemetry` | Telemetry configuration |
 | GET/PUT | `/api/v1/config/tcp-client` | TCP Client configuration |
 | GET/PUT | `/api/v1/config/tcp-server` | TCP Server configuration |
@@ -116,6 +116,7 @@ Uses `schema_gnss`: `type`, `latitude_e6`, `longitude_e6`, `altitude_mm`, `speed
 
 | Endpoint group | Buffer bytes |
 |---|---:|
+| network | 1024 |
 | telemetry | 512 |
 | tcp-client | 2048 |
 | tcp-server | 512 |
@@ -124,7 +125,7 @@ Uses `schema_gnss`: `type`, `latitude_e6`, `longitude_e6`, `altitude_mm`, `speed
 | http-client | 2048 |
 | ftp-client | 3072 |
 
-Total per-resource arrays: 14336 bytes, excluding contexts and 2048 bytes of status/system/GNSS response arrays. Buffers are shared between GET and PUT within each resource; separate resources have separate buffers. Same-resource concurrency, response lifetime and abort isolation still require testing.
+The [password rules](19_credentials.md) apply to network, mqtt-client and ftp-client. Per-resource arrays occupy 15360 bytes, excluding contexts and 2048 bytes of status/system/GNSS response arrays. Buffers are shared between GET and PUT within each resource; separate resources have separate buffers. Same-resource concurrency, response lifetime and abort isolation still require testing.
 
 ```mermaid
 flowchart LR
@@ -163,7 +164,7 @@ CONFIG_HTTP_SERVER_STACK_SIZE=3072
 CONFIG_HTTP_SERVER_MAX_URL_LENGTH=256
 ```
 
-HTTP depends on application networking and selects the native server. Network contexts, connections, packet/buffer pools and poll descriptors also affect memory and concurrency. Before adding the 512-byte network buffer, the HTTP patch allocated 16384 bytes for the seven configuration buffers and three dynamic status/info/GNSS response arrays, excluding contexts. This excludes native server buffers, stacks and networking pools. A reduced-resource build was observed at 105552 bytes linker RAM versus 148640 previously; the exact final profile after rollback was not measured in the available record. Avoid attributing the entire difference to HTTP.
+HTTP depends on application networking and selects the native server. Network contexts, connections, packet/buffer pools and poll descriptors also affect memory and concurrency. Before adding the network buffer, the HTTP patch allocated 16384 bytes for the seven configuration buffers and three dynamic status/info/GNSS response arrays, excluding contexts. This excludes native server buffers, stacks and networking pools. A reduced-resource build was observed at 105552 bytes linker RAM versus 148640 previously; the exact final profile after rollback was not measured in the available record. Avoid attributing the entire difference to HTTP.
 
 ## 9. Target testing and troubleshooting
 

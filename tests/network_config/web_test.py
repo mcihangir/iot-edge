@@ -28,8 +28,9 @@ def serve(route):
                         config[key][field] = value
                 return route.fulfill(status=204)
             response = deepcopy(config[key])
-            if key == "network" and response["cellular"]["password"]:
-                response["cellular"]["password"] = "********"
+            for profile in (response, response.get("wifi", {}), response.get("cellular", {})):
+                if profile.get("password"):
+                    profile["password"] = "********"
             return route.fulfill(json=response)
     route.fulfill(status=404)
 
@@ -46,7 +47,14 @@ with sync_playwright() as pw:
     priority = page.locator('[name="cellular.priority"]')
     apply = page.locator('button[type="submit"]')
     expect(priority).to_have_value("3")
-    expect(page.locator('form input:enabled')).to_have_count(9)
+    expect(page.locator('form input:enabled')).to_have_count(8)
+    for key in ("ethernet", "wifi", "cellular"):
+        group = page.locator(f'[data-interface="{key}"]')
+        expect(group.locator(f'[name="{key}.enabled"]')).to_be_enabled()
+        expect(group.locator(f'[name^="{key}."]')).to_have_count(len(config["network"][key]))
+    expect(page.locator('[name="wifi.ssid"]')).to_be_disabled()
+    expect(page.locator('[name="wifi.security"]')).to_be_disabled()
+    expect(page.locator('[name="wifi.priority"]')).to_be_disabled()
     expect(page.locator('[name="wifi.enabled"]')).not_to_be_checked()
     priority.fill("1")
     apply.click()
@@ -77,6 +85,21 @@ with sync_playwright() as pw:
     apply.click()
     expect(page.locator(".form-note")).to_contain_text("verified")
     assert writes[-1] == {"cellular": {"password": ""}}
+    page.locator('[name="wifi.ssid"]').fill("Lab network")
+    page.locator('[name="wifi.security"]').select_option("wpa3_sae")
+    wifi = page.locator('[name="wifi.password"]')
+    wifi.fill("wifi-test")
+    apply.click()
+    expect(wifi).to_have_value("********")
+    assert writes[-1] == {"wifi": {"ssid": "Lab network", "security": "wpa3_sae", "password": "wifi-test"}}
+    page.locator('[name="wifi.ssid"]').fill("Discard draft")
+    page.locator('[name="wifi.enabled"]').uncheck()
+    expect(wifi).to_be_disabled()
+    apply.click()
+    expect(page.locator(".form-note")).to_contain_text("verified")
+    assert writes[-1] == {"wifi": {"enabled": False}}
+    expect(page.locator('[name="wifi.ssid"]')).to_have_value("Lab network")
+    expect(wifi).to_have_value("********")
     page.set_viewport_size({"width": 375, "height": 760})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.set_viewport_size({"width": 1280, "height": 800})
@@ -87,6 +110,23 @@ with sync_playwright() as pw:
     apply.click()
     expect(page.locator(".form-note")).to_contain_text("verified")
     assert writes[-1] == {"gnss_interval_ms": 12000}
+    for service in ("MQTT Client", "FTP Client"):
+        page.click(f'[data-page="{service}"]')
+        if service == "FTP Client":
+            expect(page.locator('[name="password"]')).to_be_disabled()
+            page.locator('[name="enabled"]').check()
+            apply.click()
+            expect(page.locator(".form-note")).to_contain_text("verified")
+        page.locator('[name="username"]').fill("demo")
+        secret = page.locator('[name="password"]')
+        secret.fill("test-only")
+        apply.click()
+        expect(secret).to_have_value("********")
+        assert writes[-1] == {"username": "demo", "password": "test-only"}
+        secret.fill("")
+        apply.click()
+        expect(page.locator(".form-note")).to_contain_text("verified")
+        assert writes[-1] == {"password": ""}
     assert not errors, errors
     browser.close()
     print("Browser tests passed")

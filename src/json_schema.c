@@ -112,10 +112,19 @@ static const struct json_obj_descr desc_json_status[] = {
  * Configuration JSON Descriptors
  * ============================================================ */
 
-/** @brief Shared interface settings. */
+/** @brief Ethernet settings. */
 static const struct json_obj_descr desc_json_interface[] = {
     JSON_OBJ_DESCR_PRIM(struct network_interface_config, enabled, JSON_TOK_TRUE),
     JSON_OBJ_DESCR_PRIM(struct network_interface_config, priority, JSON_TOK_NUMBER)
+};
+
+/** @brief Wi-Fi profile, including the private passphrase. */
+static const struct json_obj_descr desc_json_wifi[] = {
+    JSON_OBJ_DESCR_PRIM(struct wifi_config, enabled, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct wifi_config, priority, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_PRIM(struct wifi_config, ssid, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct wifi_config, password, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct wifi_config, security, JSON_TOK_STRING_BUF)
 };
 
 /** @brief Cellular settings, including private storage fields. */
@@ -131,7 +140,7 @@ static const struct json_obj_descr desc_json_cellular[] = {
 /** @brief Nested network configuration. */
 static const struct json_obj_descr desc_json_config_network[] = {
     JSON_OBJ_DESCR_OBJECT(struct network_config, ethernet, desc_json_interface),
-    JSON_OBJ_DESCR_OBJECT(struct network_config, wifi, desc_json_interface),
+    JSON_OBJ_DESCR_OBJECT(struct network_config, wifi, desc_json_wifi),
     JSON_OBJ_DESCR_OBJECT(struct network_config, cellular, desc_json_cellular)
 };
 
@@ -185,6 +194,8 @@ static const struct json_obj_descr desc_json_config_mqtt_client[] = {
     JSON_OBJ_DESCR_PRIM(struct mqtt_client_config, host, JSON_TOK_STRING_BUF),
     JSON_OBJ_DESCR_PRIM(struct mqtt_client_config, port, JSON_TOK_NUMBER),
     JSON_OBJ_DESCR_PRIM(struct mqtt_client_config, client_id, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct mqtt_client_config, username, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct mqtt_client_config, password, JSON_TOK_STRING_BUF),
     JSON_OBJ_DESCR_PRIM(struct mqtt_client_config, publish_topic, JSON_TOK_STRING_BUF),
     JSON_OBJ_DESCR_PRIM(struct mqtt_client_config, subscribe_topic, JSON_TOK_STRING_BUF),
     JSON_OBJ_DESCR_PRIM(struct mqtt_client_config, keepalive_sec, JSON_TOK_NUMBER),
@@ -208,6 +219,7 @@ static const struct json_obj_descr desc_json_config_ftp_client[] = {
     JSON_OBJ_DESCR_PRIM(struct ftp_client_config, host, JSON_TOK_STRING_BUF),
     JSON_OBJ_DESCR_PRIM(struct ftp_client_config, port, JSON_TOK_NUMBER),
     JSON_OBJ_DESCR_PRIM(struct ftp_client_config, username, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct ftp_client_config, password, JSON_TOK_STRING_BUF),
     JSON_OBJ_DESCR_PRIM(struct ftp_client_config, passive_mode, JSON_TOK_TRUE),
     JSON_OBJ_DESCR_PRIM(struct ftp_client_config, connect_timeout_ms, JSON_TOK_NUMBER)
 };

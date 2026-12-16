@@ -180,6 +180,27 @@ static bool valid_credential(const char *value)
     return true;
 }
 
+/** @brief Reserve the public mask for read-back only. */
+static bool valid_password(const char *value)
+{
+    return valid_credential(value) && strcmp(value, PASSWORD_MASK) != 0;
+}
+
+/** @brief Accept incomplete stored profiles for older v1 records and staged edits. */
+static bool valid_wifi(const struct wifi_config *wifi)
+{
+    if (!valid_credential(wifi->ssid) || !valid_password(wifi->password)) {
+        return false;
+    }
+    if (!strcmp(wifi->security, "open")) {
+        return !wifi->password[0];
+    }
+    if (!strcmp(wifi->security, "wpa2_psk")) {
+        return !wifi->password[0] || strlen(wifi->password) >= 8;
+    }
+    return !strcmp(wifi->security, "wpa3_sae");
+}
+
 /**
  * @brief Validate service configuration values.
  *
@@ -195,14 +216,19 @@ static int config_validate(enum config_id id, const void *data)
         const struct network_config *cfg = data;
         const struct cellular_config *cell = &cfg->cellular;
         const struct network_interface_config links[] = {
-            cfg->ethernet, cfg->wifi, { .enabled = cell->enabled, .priority = cell->priority }
+            cfg->ethernet,
+            { .enabled = cfg->wifi.enabled, .priority = cfg->wifi.priority },
+            { .enabled = cell->enabled, .priority = cell->priority }
         };
         const char *auth = cell->authentication;
 
+        if (!valid_wifi(&cfg->wifi)) {
+            return -EINVAL;
+        }
         if (strcmp(auth, "none") && strcmp(auth, "pap") && strcmp(auth, "chap")) {
             return -EINVAL;
         }
-        if (!valid_apn(cell->apn) || !valid_credential(cell->username) || !valid_credential(cell->password) || !strcmp(cell->password, PASSWORD_MASK)) {
+        if (!valid_apn(cell->apn) || !valid_credential(cell->username) || !valid_password(cell->password)) {
             return -EINVAL;
         }
 
@@ -276,6 +302,10 @@ static int config_validate(enum config_id id, const void *data)
 
     case CONFIG_MQTT_CLIENT: {
         const struct mqtt_client_config *cfg = data;
+
+        if (!valid_credential(cfg->username) || !valid_password(cfg->password) || (cfg->password[0] && !cfg->username[0])) {
+            return -EINVAL;
+        }
 
         if (cfg->host[0] == '\0' ||
             cfg->client_id[0] == '\0' ||
@@ -352,6 +382,10 @@ static int config_validate(enum config_id id, const void *data)
 
     case CONFIG_FTP_CLIENT: {
         const struct ftp_client_config *cfg = data;
+
+        if (!valid_credential(cfg->username) || !valid_password(cfg->password)) {
+            return -EINVAL;
+        }
 
         if (cfg->host[0] == '\0' ||
             cfg->username[0] == '\0') {
@@ -500,6 +534,9 @@ union config_buffer {
     struct http_client_config http_client;
     struct ftp_client_config ftp_client;
 };
+
+/* Serialized by config_mutex. Public reads and save verification never nest. */
+static union config_buffer config_scratch;
 
 /**
  * @brief Find a configuration service by its name.
@@ -653,8 +690,6 @@ static bool config_has_changed(const struct config_service *descr, const void *c
 /** @brief Encode and verify that a service can be restored before saving. */
 static int config_save_persistent(const struct config_service *descr, const void *updated)
 {
-    /* Protected by config_mutex; avoid a second service union on the caller stack. */
-    static union config_buffer restored;
     int64_t fields;
     int ret;
 
@@ -665,9 +700,9 @@ static int config_save_persistent(const struct config_service *descr, const void
     }
 
     /* Zephyr's fixed string decoder also limits the escaped input length. */
-    memset(&restored, 0, sizeof(restored));
-    fields = json_decode(descr->schema, storage_json, (size_t)ret, &restored);
-    if (fields < 0 || (uint64_t)fields != BIT64_MASK(descr->schema->field_count) || config_has_changed(descr, updated, &restored)) {
+    memset(&config_scratch, 0, sizeof(config_scratch));
+    fields = json_decode(descr->schema, storage_json, (size_t)ret, &config_scratch);
+    if (fields < 0 || (uint64_t)fields != BIT64_MASK(descr->schema->field_count) || config_has_changed(descr, updated, &config_scratch)) {
         LOG_WRN("Configuration cannot be restored from JSON: %s", descr->name);
         return -EINVAL;
     }
@@ -749,6 +784,33 @@ static void config_publish_event(enum config_id id)
     }
 }
 
+/** @brief A fixed string named password is private at any nesting depth. */
+static bool is_password(const struct json_obj_descr *field)
+{
+    return field->type == JSON_TOK_STRING_BUF && !strcmp(field->field_name, "password");
+}
+
+/** @brief Mask a public snapshot or restore masked fields from the current service on PUT. */
+static void process_passwords(const struct json_obj_descr *fields, size_t count, uint8_t *out, const uint8_t *current)
+{
+    for (size_t i = 0; i < count; ++i) {
+        const struct json_obj_descr *field = &fields[i];
+        uint8_t *value = out + field->offset;
+        const uint8_t *original = current ? current + field->offset : NULL;
+
+        if (field->type == JSON_TOK_OBJECT_START) {
+            process_passwords(field->object.sub_descr, field->object.sub_descr_len, value, original);
+        } else if (is_password(field)) {
+            if (!original && value[0]) {
+                memset(value, 0, field->field.size);
+                snprintf((char *)value, field->field.size, "%s", PASSWORD_MASK);
+            } else if (original && !strcmp((char *)value, PASSWORD_MASK)) {
+                memcpy(value, original, field->field.size);
+            }
+        }
+    }
+}
+
 /**
  * @brief Encode service configuration into JSON format.
  *
@@ -778,17 +840,9 @@ int config_get_json(const char *service, char *buffer, size_t size)
 
     k_mutex_lock(&config_mutex, K_FOREVER);
 
-    if (descr->id == CONFIG_NETWORK_POLICY) {
-        struct network_config view = runtime_config.network;
-
-        memset(view.cellular.password, 0, sizeof(view.cellular.password));
-        if (runtime_config.network.cellular.password[0]) {
-            memcpy(view.cellular.password, PASSWORD_MASK, sizeof(PASSWORD_MASK));
-        }
-        ret = json_encode(descr->schema, &view, buffer, size);
-    } else {
-        ret = json_encode(descr->schema, data, buffer, size);
-    }
+    memcpy(&config_scratch, data, descr->size);
+    process_passwords(descr->schema->fields, descr->schema->field_count, (uint8_t *)&config_scratch, NULL);
+    ret = json_encode(descr->schema, &config_scratch, buffer, size);
 
     k_mutex_unlock(&config_mutex);
 
@@ -835,10 +889,7 @@ int config_set_json(const char *service, char *json, size_t length)
     }
 
     /* Allow a GET response to be PUT back without replacing a secret. */
-    if (descr->id == CONFIG_NETWORK_POLICY && !strcmp(temporary.network.cellular.password, PASSWORD_MASK)) {
-        memcpy(temporary.network.cellular.password, runtime_config.network.cellular.password,
-               sizeof(temporary.network.cellular.password));
-    }
+    process_passwords(descr->schema->fields, descr->schema->field_count, (uint8_t *)&temporary, data);
 
     ret = config_commit(descr, data, &temporary);
 
@@ -913,7 +964,7 @@ int config_get_field(const char *service,
         break;
 
     case JSON_TOK_STRING_BUF:
-        if (data == (const void *)runtime_config.network.cellular.password && *(const char *)data) {
+        if (is_password(field_descr) && *(const char *)data) {
             data = PASSWORD_MASK;
         }
         ret = snprintf(value, size, "%s", (const char *)data);

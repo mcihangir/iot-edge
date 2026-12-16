@@ -7,7 +7,10 @@
         },
         "wifi": {
             "enabled": false,
-            "priority": 2
+            "priority": 2,
+            "ssid": "",
+            "password": "",
+            "security": "wpa2_psk"
         },
         "cellular": {
             "enabled": true,
@@ -49,6 +52,8 @@
         "host": "broker.hivemq.com",
         "port": 1883,
         "client_id": "iot-edge-h563zi-test-8f31",
+        "username": "",
+        "password": "",
         "publish_topic": "iot-edge/h563zi-test-8f31/telemetry",
         "subscribe_topic": "iot-edge/h563zi-test-8f31/command",
         "keepalive_sec": 60,
@@ -64,6 +69,7 @@
         "host": "10.134.104.208",
         "port": 21,
         "username": "anonymous",
+        "password": "",
         "passive_mode": true,
         "connect_timeout_ms": 5000
     }

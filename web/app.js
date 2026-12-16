@@ -71,28 +71,39 @@ const portField = label => numberField('port',label,1,65535);
 const reconnectField = () => numberField('reconnect_interval_ms','Reconnect interval (ms)',100,3600000);
 const intervalField = (key,label) => numberField(key,label,0,2147483.647,{scale:1000,step:0.001,hint:'0 = disabled; positive values = seconds.'});
 const networkLinks = [['ethernet','Ethernet'],['wifi','Wi-Fi'],['cellular','Cellular']];
+const passwordField=(key,label='Password')=>field(key,label,'password',{maxBytes:63,hint:'Replace the mask to change the password. Delete it to clear the password.'});
+const networkDetails = {
+    ethernet: [],
+    wifi: [
+        field('wifi.ssid','Network name (SSID)','text',{maxBytes:32}),
+        field('wifi.security','Security','select',{choices:['open','wpa2_psk','wpa3_sae'],names:['Open','WPA2 Personal','WPA3 Personal']}),
+        field('wifi.password','Password','password',{maxBytes:63})
+    ],
+    cellular: [
+        field('cellular.apn','APN','text',{maxBytes:100,hint:'Leave blank for the operator default.'}),
+        field('cellular.authentication','Authentication','select',{choices:['none','pap','chap'],names:['None','PAP','CHAP']}),
+        field('cellular.username','Username','text',{maxBytes:63}),
+        field('cellular.password','Password','password',{maxBytes:63})
+    ]
+};
 const schemas = {
     'System': {paths:['system'], fields:[field('device_name','Device name','text'),field('hostname','Hostname','text'),field('log_level','Log level','select',{choices:['error','warning','info','debug']})]},
     'Network': {
         paths:['network'],
-        description:'Lower numbers take priority (1–255). Enabled interfaces need distinct priorities. Changes can switch the active network or restart cellular data. Wi-Fi is unavailable on this board. HTTP is unencrypted. Use a trusted test network.',
+        description:'Lower numbers take priority (1–255). Give each enabled interface a different priority.',
         fields:networkLinks.flatMap(([key,label])=>[
             field(key+'.enabled','Enable '+label,'checkbox'),
-            numberField(key+'.priority',label+' priority',1,255)
-        ]).concat([
-            field('cellular.apn','APN','text',{maxBytes:100,hint:'An empty APN requests the operator default. Changing APN can interrupt the connection.'}),
-            field('cellular.authentication','Authentication','select',{choices:['none','pap','chap'],hint:'PAP and CHAP require both credentials. Avoid double quotes and backslashes.'}),
-            field('cellular.username','Username','text',{maxBytes:63}),
-            field('cellular.password','Password','password',{maxBytes:63,hint:'Replace the masked value to change it. Delete it to clear the password.'})
+            numberField(key+'.priority','Priority',1,255),
+            ...networkDetails[key]
         ])
     },
     'Telemetry': {paths:['telemetry'], description:'Report intervals are independent of the transport. The master switch pauses all reports without changing their intervals.', fields:[field('enabled','Enable telemetry','checkbox'),intervalField('gnss_interval_ms','GNSS interval (s)'),intervalField('sensors_interval_ms','Sensors interval (s)'),intervalField('io_interval_ms','I/O interval (s)'),intervalField('system_interval_ms','System interval (s)')]},
     'TCP Client': {paths:['tcp-client'],fields:[enabledField(),textField('host','Server address',255),portField('Server port'),numberField('connect_timeout_ms','Connect timeout (ms)',100,60000),reconnectField()]},
     'TCP Server': {paths:['tcp-server'],fields:[enabledField(),textField('bind_address','Bind address',45),portField('Listen port'),numberField('max_clients','Maximum clients',1,10)]},
     'UDP': {paths:['udp','udp-client'],description:'Datagram service. Available settings depend on the device firmware.',fields:[enabledField(),textField('host','Destination address',255),portField('Destination port'),numberField('local_port','Local port',0,65535,{hint:'0 = automatic local port.'})]},
-    'MQTT Client': {paths:['mqtt-client','mqtt'],description:'Report intervals are managed on the Telemetry page.',fields:[enabledField(),textField('host','Broker address',127),portField('Broker port'),textField('client_id','Client ID',63),textField('publish_topic','Publish topic',127),textField('subscribe_topic','Subscribe topic',127),numberField('keepalive_sec','Keepalive (s)',0,65535),reconnectField()]},
+    'MQTT Client': {paths:['mqtt-client','mqtt'],description:'MQTT and HTTP are unencrypted. Use test credentials only on trusted networks. Clear credentials before changing brokers. Report intervals are managed on the Telemetry page.',fields:[enabledField(),textField('host','Broker address',127),portField('Broker port'),textField('client_id','Client ID',63),field('username','Username','text',{maxBytes:63}),passwordField('password'),textField('publish_topic','Publish topic',127),textField('subscribe_topic','Subscribe topic',127),numberField('keepalive_sec','Keepalive (s)',0,65535),reconnectField()]},
     'HTTP Client': {paths:['http-client'],description:'Report intervals are managed on the Telemetry page.',fields:[enabledField(),textField('url','Server URL',255),numberField('timeout_ms','Request timeout (ms)',100,60000)]},
-    'FTP Client': {paths:['ftp-client','ftp'],description:'Connection settings only. File transfers are controlled by the application.',fields:[enabledField(),textField('host','Server address',255),portField('Server port'),textField('username','Username',63),field('passive_mode','Passive mode','checkbox'),numberField('connect_timeout_ms','Connect timeout (ms)',100,60000)]},
+    'FTP Client': {paths:['ftp-client','ftp'],description:'Stored settings only. HTTP is unencrypted. Use test credentials only.',fields:[enabledField(),textField('host','Server address',255),portField('Server port'),textField('username','Username',63),passwordField('password'),field('passive_mode','Passive mode','checkbox'),numberField('connect_timeout_ms','Connect timeout (ms)',100,60000)]},
     'I/O Control': {paths:['io'],fields:[field('pwm_enabled','Enable PWM','checkbox'),numberField('pwm_duty','PWM duty (%)',0,100),numberField('temperature_interval','Temperature sampling interval (s)',0,2147483647)]}
 };
 let generation=0, timer=null, controller=null, systemInfo=null;
@@ -160,7 +171,7 @@ function valueFromInput(f,input){
     if(value.includes('\0'))throw Error(f.label+': null characters are not allowed.');
     if(f.maxBytes&&new TextEncoder().encode(value).length>f.maxBytes)throw Error(f.label+': maximum '+f.maxBytes+' UTF-8 bytes.');
     if(f.key==='cellular.apn'&&value&&value.split('.').some(label=>!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)))throw Error('APN: use dot-separated letters, digits and internal hyphens.');
-    if(f.key.startsWith('cellular.')&&/[\x00-\x1f\x7f]/.test(value))throw Error(f.label+': control characters are not allowed.');
+    if((f.key.startsWith('cellular.')||f.key==='wifi.ssid'||f.key==='username'||f.type==='password')&&/[\x00-\x1f\x7f]/.test(value))throw Error(f.label+': control characters are not allowed.');
     if(f.type==='select'&&!f.choices.includes(value))throw Error(f.label+': select a valid option.');
     if(f.key==='publish_topic'&&/[+#]/.test(value))throw Error('Publish topic cannot contain + or #.');
     // Match the MCU's basic URL validation; TLS availability is separate.
@@ -180,6 +191,9 @@ function formDataFor(page,data){
 
 function networkPatch(current,patch){
     const next={...current,...patch}, used=new Set(), body={};
+    const password=next['wifi.password'];
+    if(next['wifi.enabled']&&password&&next['wifi.security']==='open')throw Error('Clear the Wi-Fi password for open networks.');
+    if(next['wifi.enabled']&&password&&next['wifi.security']==='wpa2_psk'&&new TextEncoder().encode(password).length<8)throw Error('WPA2 requires at least 8 bytes.');
     for(const [key] of networkLinks){
         const priority=next[key+'.priority'];
         if(next[key+'.enabled'] && priority!==undefined){
@@ -198,9 +212,31 @@ function networkPatch(current,patch){
 async function showSettings(page,root,g,signal){
     const schema=schemas[page];
     const form=el('form',undefined,'panel settings');
-    form.append(el('h2',page+' Settings'));
+    const network=page==='Network';
+    if(network)form.className='settings network-settings';
+    form.append(el('h2',network?'Interface priority':page+' Settings'));
     if(schema.description)form.append(el('p',schema.description,'muted'));
-    const note=el('p','Loading configuration…','form-note');note.setAttribute('role','status');form.append(note);
+    const note=el('p','Loading configuration…','form-note');note.setAttribute('role','status');
+    if(!network)form.append(note);
+    const groups=new Map();
+    if(network){
+        for(const [key,title] of networkLinks){
+            const card=el('section',undefined,'interface-card');
+            card.dataset.interface=key;
+            const bar=el('div',undefined,'interface-bar');
+            const heading=el('h3',title);
+            heading.id='interface-'+key;
+            card.setAttribute('aria-labelledby',heading.id);
+            bar.append(heading);
+            card.append(bar);
+            const fields=el('div',undefined,'interface-fields');
+            if(networkDetails[key].length)card.append(fields);
+            const help=el('p',undefined,'interface-help');
+            if(key!=='ethernet')card.append(help);
+            form.append(card);
+            groups.set(key,{card,bar,fields,help});
+        }
+    }
     const controls=new Map();
     for(const f of schema.fields){
         const row=el('div',undefined,'field'+(f.type==='checkbox'?' checkbox-field':''));
@@ -208,7 +244,7 @@ async function showSettings(page,root,g,signal){
         const input=el(f.type==='select'?'select':'input');input.id=label.htmlFor;input.name=f.key;
         if(f.type==='select'){
             const blank=el('option','Not available');blank.value='';input.append(blank);
-            for(const v of f.choices){const opt=el('option',v);opt.value=v;input.append(opt);}
+            for(const [i,v] of f.choices.entries()){const opt=el('option',f.names?.[i]||v);opt.value=v;input.append(opt);}
         }else{
             input.type=f.type;
             if(f.type==='password'){
@@ -217,34 +253,71 @@ async function showSettings(page,root,g,signal){
             }
             if(f.type==='number'){input.min=f.min;input.max=f.max;input.step=f.step||1;}
             if(f.type==='checkbox')input.indeterminate=true;
-            else input.placeholder=f.key.startsWith('cellular.')?'Optional':'Not available';
+            else input.placeholder=f.required?'Required':'Optional';
             if(f.required)input.required=true;
         }
         input.disabled=true;
-        const hint=el('small',f.hint||'Waiting for firmware data.','field-note');hint.id='hint-'+f.key;input.setAttribute('aria-describedby',hint.id);
+        const hint=el('small',f.hint||'','field-note');hint.id='hint-'+f.key;input.setAttribute('aria-describedby',hint.id);
         if(f.type==='checkbox')row.append(input,label,hint);else row.append(label,input,hint);
-        form.append(row);controls.set(f.key,{f,input,hint,supported:false});
+        const [key,part]=f.key.split('.');
+        const master=network?key+'.enabled':'enabled';
+        if(network){
+            const group=groups.get(key);
+            if(part==='enabled'||part==='priority'){
+                row.className+=' interface-'+part;
+                input.setAttribute('aria-label',part==='enabled'?f.label:key+' priority');
+                group.bar.append(row);
+            }else group.fields.append(row);
+        }else form.append(row);
+        controls.set(f.key,{f,input,hint,label,master,supported:false});
     }
     const actions=el('div',undefined,'actions');
     const apply=el('button','Apply settings','action');apply.type='submit';apply.disabled=true;
     const reload=el('button','Reload settings','action secondary');reload.type='button';reload.disabled=true;
-    actions.append(apply,reload);form.append(actions,el('p','Settings are applied to device configuration. Persistence and runtime activation depend on firmware support.','muted'));root.append(form);
+    actions.append(apply,reload);
+    if(network){
+        const footer=el('div',undefined,'network-actions');
+        footer.append(note,actions);
+        form.append(el('p','Changes may interrupt access. HTTP is unencrypted. Use a trusted network.','muted'),footer);
+    }else form.append(actions);
+    root.append(form);
     let current=null, path=null, busy=false;
     function notice(text,kind=''){note.textContent=text;note.dataset.kind=kind;}
+    // The switch remains editable. Inactive drafts stay local until the next read-back.
+    function editable(control){
+        const owner=controls.get(control.master);
+        return control.supported && (!owner || owner===control || (owner.supported && owner.input.checked));
+    }
     function dirty(){
         if(!current)return false;
-        for(const {f,input,supported} of controls.values())if(supported){
+        for(const control of controls.values()){
+            if(!editable(control))continue;
+            const {f,input}=control;
             try{if(valueFromInput(f,input)!==current[f.key])return true;}catch(e){return true;}
         }
         return false;
     }
     function sync(){
-        for(const {f,input,hint,supported} of controls.values()){
-            input.disabled=busy||!supported;
+        for(const control of controls.values()){
+            const {f,input,hint,supported}=control;
+            input.disabled=busy||!editable(control);
             if(supported&&f.scale===1000){
                 const master=controls.get('enabled');
                 hint.textContent=master&&master.supported&&!master.input.checked?'Paused by master switch; interval retained.':Number(input.value)===0?'Disabled (0 s).':f.hint;
             }
+        }
+        for(const [key,group] of groups){
+            const owner=controls.get(key+'.enabled');
+            const on=owner.supported&&owner.input.checked;
+            group.card.dataset.enabled=String(on);
+            const label=owner.supported?(on?'Enabled':'Disabled'):'Unavailable';
+            owner.label.textContent=label;
+            if(key==='wifi'){
+                const mode=controls.get('wifi.security').input.value;
+                const rule=mode==='open'?'Clear the password for an open network.':mode==='wpa2_psk'?'WPA2 passwords require at least 8 bytes.':'';
+                group.help.textContent='Stored profile only. No Wi-Fi adapter on this board.'+(on&&rule?' '+rule:'');
+            }
+            if(key==='cellular')group.help.textContent=on?'PAP and CHAP require a username and password.':'Saved settings are retained.';
         }
         apply.disabled=busy||!dirty();reload.disabled=busy;
     }
@@ -275,14 +348,32 @@ async function showSettings(page,root,g,signal){
         }catch(e){if(g!==generation)return;notice(unsupported(e)?'Configuration API not supported by this firmware ('+e.message+'). Fields are unavailable until the MCU provides them.':'Configuration unavailable: '+e.message+'. Use Reload settings to retry.','warning');}
         finally{if(g===generation){busy=false;sync();}}
     }
-    form.addEventListener('input',sync);form.addEventListener('change',sync);
+    function edited(){
+        sync();
+        if(network&&current){
+            const allOff=['ethernet','cellular'].every(key=>!controls.get(key+'.enabled').input.checked);
+            if(allOff)notice('Ethernet and cellular are both disabled. Applying may disconnect this page.','warning');
+            else notice(dirty()?'Unsaved changes. Disabled profiles keep their saved values.':'No pending changes.');
+        }
+    }
+    form.addEventListener('input',edited);form.addEventListener('change',edited);
     reload.onclick=()=>{if(dirty()&&!window.confirm('Discard unapplied changes?'))return;load();};
     form.onsubmit=async e=>{
         e.preventDefault();if(busy||!current||!path)return;
         const patch={};
-        try{for(const {f,input,supported} of controls.values())if(supported){const v=valueFromInput(f,input);if(v!==current[f.key])patch[f.key]=v;}}
+        try{
+            for(const control of controls.values()){
+                if(!editable(control))continue;
+                const {f,input}=control;
+                const value=valueFromInput(f,input);
+                if(value!==current[f.key])patch[f.key]=value;
+            }
+        }
         catch(error){notice(error.message,'error');return;}
-        if(patch['cellular.password']==='********'){notice('Eight asterisks are reserved for masking.','error');return;}
+        const isSecret=key=>controls.get(key).f.type==='password';
+        const secrets=Object.keys(patch).filter(isSecret);
+        if(page==='MQTT Client'&&editable(controls.get('password'))&&(patch.password??current.password)&&!(patch.username??current.username)){notice('A password requires an MQTT username.','error');return;}
+        if(secrets.some(key=>patch[key]==='********')){notice('Eight asterisks are reserved for masking.','error');return;}
         if(!Object.keys(patch).length)return;
         let body;
         try{body=page==='Network'?networkPatch(current,patch):patch;}
@@ -294,9 +385,8 @@ async function showSettings(page,root,g,signal){
             try{
                 const data=formDataFor(page,objectResponse(await api(path,{signal})));if(g!==generation)return;
                 populate(data);
-                const secret='cellular.password';
-                const match=Object.entries(patch).every(([key,value])=>own(data,key)&&data[key]===(key===secret&&value?'********':value));
-                const success=patch[secret]?'Password update accepted. The device masks the saved value.':'Configuration accepted and verified by device.';
+                const match=Object.entries(patch).every(([key,value])=>own(data,key)&&data[key]===(isSecret(key)&&value?'********':value));
+                const success=secrets.some(key=>patch[key])?'Password update accepted. The device masks the saved value.':'Configuration accepted and verified by device.';
                 notice(match?success:'Device accepted update; read-back differs from requested values.',match?'success':'warning');
             }catch(error){if(g!==generation)return;current=null;path=null;clearFields();notice('Device accepted update, but read-back failed. Reload settings to verify.','warning');}
         }catch(error){if(g!==generation)return;notice('Update not confirmed: '+error.message+'. Reload settings before retrying if the connection was lost.','error');}

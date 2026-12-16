@@ -23,7 +23,21 @@ struct mqtt_evt {
     int type, result;
     struct { struct { struct { struct { size_t len; } payload; } message; } publish; } param;
 };
-struct mqtt_client { struct { struct { int sock; } tcp; } transport; };
+#include <string.h>
+#include "config_types.h"
+enum { MQTT_VERSION_3_1_1, MQTT_TRANSPORT_NON_SECURE };
+struct mqtt_utf8 { const uint8_t *utf8; size_t size; };
+struct mqtt_client {
+    struct { struct { int sock; } tcp; int type; } transport;
+    struct mqtt_utf8 client_id, *user_name, *password;
+    void (*evt_cb)(struct mqtt_client *, const struct mqtt_evt *);
+    int *broker, protocol_version, keepalive, clean_session;
+    uint8_t *rx_buf, *tx_buf;
+    size_t rx_buf_size, tx_buf_size;
+};
+static int broker;
+static uint8_t rx_buffer[512], tx_buffer[512];
+static void mqtt_client_init(struct mqtt_client *c) { memset(c, 0, sizeof(*c)); }
 static struct mqtt_client client;
 static int session_error, events, reads, polls, action;
 static bool connected, valid, actual, transport_open;
@@ -123,6 +137,21 @@ static void setup(int flags, int operation)
 
 int main(void)
 {
+    struct mqtt_client_config cfg = { .username = "demo", .password = "test-only" };
+
+    client_prepare(&cfg);
+    assert(client.user_name && client.user_name->size == 4);
+    assert(!memcmp(client.user_name->utf8, "demo", 4));
+    assert(client.password && client.password->size == 9);
+    assert(!memcmp(client.password->utf8, "test-only", 9));
+    cfg.password[0] = 0;
+    client_prepare(&cfg);
+    assert(client.user_name && !client.password);
+    cfg.username[0] = 0;
+    client_prepare(&cfg);
+    assert(!client.user_name && !client.password);
+    puts("PASS MQTT CONNECT setup with credentials, username only and anonymous reconnect");
+
     int fd[2];
     uint8_t rejection[] = { 0x20, 2, 0, 3 };
 

@@ -16,12 +16,12 @@ with tempfile.TemporaryDirectory() as tmp:
         for line in source.splitlines():
             if line.startswith("#define MQTT_"):
                 print(line, file=out)
-        for sig in ("static void mqtt_event_handler(", "static int client_process(",
+        for sig in ("static void mqtt_event_handler(", "static void client_prepare(", "static int client_process(",
                     "static int client_connect(", "static void client_abort("):
             i = source.index(sig)
             print(source[i:source.index("\n}", i) + 2], file=out)
     exe = Path(tmp, "mqtt")
     subprocess.run(["gcc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-g",
-                    "-no-pie", "-fsanitize=address,undefined", "-I", tmp,
+                    "-no-pie", "-fsanitize=address,undefined", "-I", tmp, "-I", root / "include",
                     here / "checks.c", "-o", exe], check=True)
     subprocess.run([exe], env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"), check=True)

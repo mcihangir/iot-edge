@@ -1,5 +1,7 @@
 # 03 — Configuration Manager
 
+See [Wi-Fi, MQTT and FTP credentials](19_credentials.md) for the current v1 schema, shell examples, masked partial updates and verification scope.
+
 **Network policy** is the eighth service. See [configuration and tests](14_network_config.md). The default file is authoritative. Historical examples below predate this service.
 
 

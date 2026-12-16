@@ -80,3 +80,48 @@ footer { padding: 8px 20px; background: #e8edf3; font-size: 12px; }
 }
 @media (max-width: 700px) { .cards { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media (max-width: 380px) { .cards, .telemetry-grid { grid-template-columns: 1fr; } }
+
+/* Interface policy is independent of live link status. */
+.network-settings { max-width: 1050px; padding: 0; margin-top: 20px; }
+.network-settings h2 { margin: 0 0 4px; font-size: 17px; }
+.network-settings > p { margin: 0 0 14px; line-height: 1.5; font-size: 13px; }
+.interface-card { margin-bottom: 14px; background: #fff; border: 1px solid #d4dee8; border-radius: 10px; }
+.interface-bar { display: flex; align-items: center; gap: 18px; padding: 13px 18px; flex-wrap: wrap; }
+.interface-bar h3 { font-size: 16px; margin: 0; min-width: 86px; }
+.interface-card .field { margin: 0; min-width: 0; }
+.interface-card .field-note:empty { display: none; }
+.interface-enabled label, .interface-enabled input { cursor: pointer; }
+.interface-enabled label { color: #126457; font-size: 13px; }
+.interface-enabled input[type=checkbox] { appearance: none; width: 38px; height: 22px; padding: 3px; border-radius: 15px; background: #8393a5; }
+.interface-enabled input:checked { background: #117768; }
+.interface-enabled input::before { content: ''; display: block; width: 16px; height: 16px; background: white; border-radius: 50%; }
+.interface-enabled input:checked::before { transform: translateX(16px); }
+.interface-priority { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-left: auto !important; }
+.interface-priority label { margin: 0; font-size: 13px; }
+.interface-priority input[type=number]:not([type=checkbox]) { width: 82px; padding: 7px 9px; }
+.interface-fields { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 16px; border-top: 1px solid #e5ebf0; padding: 16px 18px 12px; }
+[data-interface=wifi] .interface-fields { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.interface-fields label { font-size: 13px; }
+.interface-fields input, .interface-fields select { min-width: 0; height: 40px; }
+.interface-card .interface-help { color: #536780; font-size: 12px; margin: 0; padding: 0 18px 14px; line-height: 1.5; }
+.interface-card[data-enabled=false] { background: #f9fbfd; }
+.interface-card[data-enabled=false] label { color: #617185; }
+.interface-card .field input:disabled:not([type=checkbox]), .interface-card .field select:disabled { opacity: 1; background: #edf1f5; border-color: #dce3eb; color: #607084; }
+.network-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.network-actions .form-note { margin: 0; flex: 1 1 240px; font-size: 13px; }
+.network-actions .actions { margin: 0; }
+@media (max-width: 1050px) {
+    .interface-fields, [data-interface=wifi] .interface-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 550px) {
+    .interface-bar { padding: 14px; gap: 12px; justify-content: space-between; }
+    .interface-priority { flex-basis: 100%; justify-content: space-between; }
+    .interface-fields, [data-interface=wifi] .interface-fields { grid-template-columns: minmax(0,1fr); padding: 14px; }
+    .interface-card .interface-help { padding-inline: 14px; }
+    .network-actions .actions { width: 100%; }
+    .network-actions button { flex: 1; padding-inline: 6px; }
+}
+@media (forced-colors: active) {
+    .interface-enabled input[type=checkbox] { appearance: auto; }
+    .interface-enabled input::before { display: none; }
+}

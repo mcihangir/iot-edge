@@ -1,7 +1,17 @@
 # 10 — Web Management Interface
 
-The Network page edits three enable flags, three priorities and the cellular profile. Password read-back confirms only whether a password is set. It sends nested partial updates and verifies them by reading the stored policy back. See [network configuration](14_network_config.md).
+The Network page edits three enable flags, three priorities and the Wi-Fi and cellular profiles. MQTT and FTP have [credential controls](19_credentials.md). Password read-back confirms only whether a password is set. It sends nested partial updates and verifies them by reading the stored policy back. See [network configuration](14_network_config.md).
 
+
+## Interface controls · 16 December 2026
+
+Ethernet, Wi-Fi and Cellular each have an independent switch and priority. The switch shows configuration intent. The Dashboard reports runtime state. The Wi-Fi profile is stored only. The board currently routes traffic over Ethernet or cellular. Turning both off can disconnect this page even when Wi-Fi is enabled.
+
+Inactive fields remain visible and disabled. The same behavior applies to Telemetry, TCP Client, TCP Server, UDP, MQTT Client, HTTP Client and FTP Client. Field validation and submission skip disabled groups. Toggling a group back on before applying recovers edits. Applying with the group off discards its pending edits on read-back and preserves stored settings, including passwords. Multiple priority changes can still use one PUT. Clear the Wi-Fi password when selecting Open. Replace a masked value to change a password or clear the field to remove it.
+
+Run `node tests/network_config/form_test.cjs` for simulated DOM and HTTP checks. The optional `python tests/network_config/web_test.py` requires Playwright and Chromium. After rebuilding the firmware, refresh the browser cache and verify the cards, ordering and disabled states. Check `config show` after applying and rebooting.
+
+## Earlier implementation notes
 
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
 **Updated:** 2026-12-05  

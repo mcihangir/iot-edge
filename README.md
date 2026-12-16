@@ -13,6 +13,10 @@ west build -p always -b nucleo_h563zi -d build .
 
 For new dependency checkouts read the [patch instructions](patches/README.md) first. The archive contains application sources and dependency patches. The SDK and upstream repositories are separate. The historical `usb-lifecycle-analysis/` directory contains reference snapshots excluded from the build. Never copy those files over the live drivers.
 
+## Configuration update
+
+See [Wi-Fi profiles and service credentials](docs/19_credentials.md) for the six new v1 fields, password handling, host tests and target checklist.
+
 ## Operation
 
 - Ethernet has priority 1 and cellular has priority 3. Wi-Fi has a reserved configuration entry with no active driver in this application.

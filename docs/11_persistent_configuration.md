@@ -1,5 +1,7 @@
 # 11 — Persistent Configuration
 
+See [Wi-Fi, MQTT and FTP credentials](19_credentials.md) for the current v1 schema, shell examples, masked partial updates and verification scope.
+
 Legacy network records overlay the embedded defaults, retaining missing cellular fields. Stored credentials are plaintext JSON. Network changes use `iot_edge/v1/network`. Existing keys remain unchanged. Missing network records leave the embedded network defaults in effect.
 
 

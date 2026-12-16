@@ -208,7 +208,18 @@ static void mqtt_event_handler(struct mqtt_client *mqtt,
  */
 static void client_prepare(const struct mqtt_client_config *config)
 {
+    /* The single MQTT worker owns both descriptors for the entire session. */
+    static struct mqtt_utf8 username;
+    static struct mqtt_utf8 password;
+
     mqtt_client_init(&client);
+
+    username.utf8 = (const uint8_t *)config->username;
+    username.size = strlen(config->username);
+    password.utf8 = (const uint8_t *)config->password;
+    password.size = strlen(config->password);
+    client.user_name = username.size ? &username : NULL;
+    client.password = password.size ? &password : NULL;
 
     client.broker = &broker;
     client.evt_cb = mqtt_event_handler;

@@ -54,6 +54,8 @@ Test configuration:
         "host": "broker.hivemq.com",
         "port": 1883,
         "client_id": "iot-edge-h563zi-test-8f31",
+        "username": "",
+        "password": "",
         "publish_topic": "iot-edge/h563zi-test-8f31/telemetry",
         "subscribe_topic": "iot-edge/h563zi-test-8f31/command",
         "keepalive_sec": 60,
@@ -68,14 +70,16 @@ Test configuration:
 | `host` | DNS hostname or IPv4 address |
 | `port` | Broker TCP port, 1–65535 |
 | `client_id` | Unique identifier for the broker session |
+| `username` | Optional MQTT user, up to 63 bytes |
+| `password` | Optional password, up to 63 bytes, requires a username |
 | `publish_topic` | Destination for outbound telemetry |
 | `subscribe_topic` | Topic filter for incoming messages |
 | `keepalive_sec` | MQTT keepalive period; 0 disables protocol keepalive |
 | `reconnect_interval_ms` | Delay before retrying a failed session |
 
-The development profile uses QoS 0, clean session, retain false, and no authentication or device-side TLS. These are design choices, not MQTT requirements. Do not send confidential data through this public broker. Use a unique client ID to avoid disconnecting another client with the same ID.
+The development profile uses QoS 0, clean session, retain false, and anonymous access by default. The MQTT worker supplies non-empty credentials at CONNECT and clears both pointers on anonymous reconnect. There is no device-side TLS. See [credential handling](19_credentials.md). These are design choices, not MQTT requirements. Do not send confidential data through this public broker. Use a unique client ID to avoid disconnecting another client with the same ID.
 
-The build default is `broker.hivemq.com:1883`. A saved MQTT configuration in NVS takes precedence. Check `config get mqtt_client host` on an upgraded board. To switch a saved profile, use `config set mqtt_client host broker.hivemq.com`. The thread reloads the configuration when its current attempt is canceled or the session ends.
+The build default is `broker.hivemq.com:1883`. A saved MQTT configuration in NVS takes precedence. Check `config get mqtt_client host` on an upgraded board. Clear any password and username before switching to a public broker. A host-only edit preserves credentials. The thread reloads the configuration when its current attempt is canceled or the session ends.
 
 ## 4. Startup and connection lifecycle
 
@@ -319,7 +323,7 @@ The current single-thread design is intentionally simple: socket input is event-
 
 A future implementation can retain the one-thread architecture while using a pollable eventfd or other supported bridge to wake the socket wait when Zbus data or configuration changes arrive. The poll timeout can derive from the next keepalive deadline. It must handle notification coalescing, lost-wake races, subscriber queue draining and disconnect cleanup. No such bridge is implemented or validated in this phase.
 
-Other production priorities: TLS and broker authentication, authorization of inbound commands, configurable reliability and offline storage, bounded network operations, connection-state reporting, reconnect backoff and resource profiling.
+Other production priorities: TLS and certificate verification, authorization of inbound commands, configurable reliability and offline storage, bounded network operations, connection-state reporting, reconnect backoff and resource profiling.
 
 ## 12. Documentation scope
 
