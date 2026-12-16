@@ -1,5 +1,7 @@
 # 16 — Network and modem management plan
 
+> Historical baseline. See [Chapter 17](17_automatic_ecm.md) for the implemented managers and pending target validation.
+
 **Design proposal for the next session.** Existing code stores network preferences and reopens a USB AT pipe. The route policy, automatic SIM checks and connection generation described below are pending.
 
 ## Ownership

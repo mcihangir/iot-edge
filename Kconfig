@@ -93,5 +93,5 @@ config APP_MODEM_MANAGER
     depends on MODEM_BACKEND_UART_ASYNC
     default n
     help
-      Enable USB cellular modem initialization and manual AT commands.
+      Manage Telit LE910Cx ECM sessions and serialize manual AT commands.
       The modem worker runs independently of the application main thread.

@@ -60,10 +60,30 @@ def check_targets(repo, key, tree, m):
         if e['repository']==key:
             require(git(repo,'rev-parse',tree+':'+e['path'])==e['blob'],'Source mismatch '+e['path'])
 
+def verify_files(repos, manifest):
+    """Compare tracked source content without requiring the original Git history."""
+    failures = []
+    for entry in manifest['targets']:
+        path = repos[entry['repository']] / entry['path']
+        if not path.is_file():
+            failures.append('Missing ' + str(path))
+            continue
+        data = path.read_bytes().replace(b'\r\n', b'\n')
+        blob = hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+        if blob != entry['blob']:
+            failures.append('Different ' + str(path))
+    require(not failures, '\n'.join(failures))
+    print('PASS', len(manifest['patches']), 'patch checksums and',
+          len(manifest['targets']), 'target files (LF normalized)')
+
+
 def run(root, mode):
     require(not os.environ.get('GIT_INDEX_FILE'),'Unset GIT_INDEX_FILE before use')
     m=load()
     repos={Z:root/'deps/zephyr',HAL:root/'deps/modules/hal/stm32'}
+    if mode == 'verify':
+        verify_files(repos, m)
+        return
     plans=[]
     exact=mode=='export'
     with tempfile.TemporaryDirectory() as td:
@@ -138,7 +158,7 @@ def run(root, mode):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('mode',choices=['check','apply','export'])
+    parser.add_argument('mode',choices=['verify','check','apply','export'])
     parser.add_argument('root',type=Path)
     opts=parser.parse_args()
     run(opts.root.resolve(),opts.mode)

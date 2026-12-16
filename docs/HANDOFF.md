@@ -1,22 +1,43 @@
-# IoT-Edge devir notu · 14 Aralık 2026
+# IoT Edge · Connectivity release candidate · 16 December 2026
 
-**Yeni oturumda ilk iş Network Manager.** Uygulama `applications/iot-edge`, dal `feature/cellular-modem`. Hedef NUCLEO-H563ZI ve Telit LE910C4-WWX (1BC7:1033). Zephyr v4.5.0 tabanı üzerinde `feature/usb-host` dalı, son yerel commit `7575a57773b`. HAL tabanı `c9550199`. Son değişiklikler çalışma ağacında olabilir. Kod başlamadan güncel uygulama ve bağımlılık durumunu kontrol et. Hazır geliştirme ağacına patch serisini tekrar uygulama.
+**Scope** NUCLEO-H563ZI, Telit LE910C4-WWX, USB AT and ECM, Ethernet, IPv4, MQTT and TCP. The latest board log covers ordered shutdown and predates the zero-linger change. Final hardware acceptance remains open.
 
-## Bugünkü sınır
+## Updating an existing application
 
-- USB Vendor Serial, asenkron UART backend, ECM, STM32 UHC ve HAL üzerinde düzeltmeler yapıldı. Son SIM’siz kayıtta 14 kopma, ilk açılış dahil 15 algılama ve 15 pipe açılışı var. Bus Fault tekrarlanmadı. İki AT RX hatası görüldü. İlk AT komutları bazen yanıtsız. ECM her seferinde DOWN kaldı. Aktif veri ve bellek testi açık.
-- SIM varken modülün enerjisini kesip verme sonrasında DHCP ve ARP tamamlanıyor fakat DNS zaman aşımı görüldü. Host disable/enable sonrasında toparlanma gözlendi. Otomatik reset eklenmedi. Aynı terminal testlerini tekrarlamak yerine yeni kanıt topla.
-- Uygulamada halen varsayılan arayüz filtresi var. Gözlenen manuel sıra `net iface default 2`, sonra `net dhcpv4 client start 2`. 2 sadece bu karttaki örnek indeks.
-- `docs/16_manager_roadmap.md` tasarım kararıdır. Aşağıdaki yönetim özellikleri henüz uygulanmadı.
+1. Keep a copy of local edits and inspect the Git diff. The changes archive is cumulative from the clean HiveMQ MQTT release. It also applies over the following route-switch release. An older application needs the full source tree.
+2. Merge the archive's `iot-edge` directory into `applications/iot-edge`. Keep the local `.git` and your dependency repositories. The full archive already contains documentation, diagrams, tests and the patch kit. Do not stack prior ZIPs on top.
+3. In the active Zephyr shell, run the read-only check and build from the application directory.
 
-## Uygulama sırası
+```powershell
+python patches/dependency_patches.py verify ../..
+west build -p always -b nucleo_h563zi -d build .
+```
 
-1. Network Manager mevcut `struct network_config` değerini `config_get(CONFIG_NETWORK_POLICY, &policy, sizeof(policy))` ile okusun. Ethernet 1, Wi-Fi 2 kapalı, Cellular 3. Küçük sayı öncelikli. NVS değerlerini dikkate al. ECM ve Ethernet’i device kimliğiyle ayır. Wi-Fi donanım ve sürücü desteği ayrıca gerekli.
-2. Tüm ilgili arayüz olaylarını kaydet, ardından ilk taramayı yap. Callback yalnızca işi tetiklesin. Tek work item ile varsayılan arayüz, DHCP, adres kaybı, DNS ve gerektiğinde ilgili ARP kaydını yönet. Yeni manager, sürekli polling veya dinamik tahsis ekleme.
-3. Öncelikli hat IP almadan çalışan hattı bırakma. DHCP zaman aşımı, geri dönüş, tüm hatların kapalı olması ve aynı IP ile yeniden bağlantıyı kapsa. DNS kaynağının aktif arayüzle uyumunu doğrula.
-4. MQTT/TCP kendi socket’lerini kapatıp açsın. Mevcut readiness API’sini koru. Aktif bağlantı nesli değiştiğinde eski DNS ve socket sonuçlarını geçersiz say.
-5. Modem Manager mevcut worker içinde AT yanıtını doğrulasın. Sınırlı retry, ATE0, CPIN, SIM yok ve kayıt takibi ekle. Manuel AT ve dahili komutları tek işlem sahibi üzerinden sırala. Kopmada eski işi iptal et.
-6. SIM ile DNS arızasını izole et. Sorgu kimliği ve portu üzerinden ECM OUT kabulü, USB tamamlanması, IN cevabı, Zephyr UDP ve resolver adımlarını eşleştir. MQTT `-128` ile özel TCP hedefi `-116` ayrı bulgular.
-7. Yüklü ve yüksüz sök/tak, güç döngüsü, kaynak havuzları, FD, stack ve uzun süreli kararlılık testleri. Sonra nihai patch ve dokümanları güncelle.
+A mismatch identifies a source difference for review. Do not force-reset your dependencies or replay patches over the working board setup. For clean checkouts see the [patch guide](../patches/README.md). Use the existing board runner to flash the resulting firmware. Retain the ELF, generated configuration and UART log together.
 
-**Dosyalar.** Tam uygulama bu iki arşivin dışında. Git geçmişinden birebir bağımlılık arşivi için orijinal ağaçta `export_patches.ps1` kullan. Doğrulanmış ZIP oluşmadan yerel Git nesnelerini ve değişiklikleri koru.
+## Delivered behavior
+
+- [Modem Manager](16_modem_manager.md) serializes manual and automatic AT traffic, verifies SIM and packet registration, reconciles CID 1 and handles ECM activation and reattachment. It reads context DNS on session activation. Missing context DNS falls back to DHCP and is checked again during the next health check.
+- [Network Manager](17_network_manager.md) keeps the active cellular path during an Ethernet DHCP attempt. A nonzero gateway and DHCP DNS are required for Ethernet to displace working cellular. Local configuration cannot establish upstream reachability. An MQTT failure alone does not switch routes.
+- On a planned switch, readiness is withdrawn and the generation changes once. The old lease is retained while TCP and MQTT finish their own attempts, for up to two seconds. A physical path loss skips the wait. A stale route requests zero linger on open TCP and MQTT transports. Unsent data may be discarded.
+- [MQTT](07_mqtt_service.md) handles readable data on socket closure, preserves broker rejection and reconnects on a route change. The default is HiveMQ. Saved profiles take precedence. Wi-Fi remains configuration only.
+
+## Evidence
+
+| Scope | Result |
+|---|---|
+| Linux host | GCC with ASan and UBSan. Manager suite includes 100 simulated modem sessions and 100 cellular to Ethernet and back cycles, alternating the order of TCP and MQTT cleanup. Missing gateway, missing DNS, canceled promotion, close timeout and physical loss are covered. A Linux TCP loopback test checks 50 normal closes and 50 stale-route resets. |
+| MQTT host | 100 local stream socket rejection and close cycles with a simulated MQTT decoder and reconnect. Also covers invalid descriptors, combined poll flags, timeout and stale sessions. |
+| Configuration | Node form tests and separate host checks of JSON, legacy restore, shell, HTTP request fragments, validation, rollback, masking and field sizes. Browser automation was unavailable. |
+| Patch evidence | 14 checksums and patch syntax, 11 reconstructed Zephyr target files and one HAL file match the manifest. See [dependency evidence](../patches/HANDOFF.md). |
+| Earlier board logs | HiveMQ subscription completed 406 ms after initial READY and 427 ms after modem reattachment in the 15 December capture. The 16 December capture showed 621 ms from Ethernet READY to SUBACK and 16 stale gateway errors on interface 2. The subsequent ordered-close test completed Ethernet to ECM to Ethernet with three SUBACKs but still logged eight old-interface gateway errors. The packet flags were not captured. |
+| Open items | No complete Zephyr SDK build, board flash or live broker test of this candidate in the packaging environment. The private TCP endpoint previously timed out. Device publish logs alone do not establish subscriber delivery. |
+
+## Board acceptance
+
+- Verify `config get network`, `config get mqtt_client host`, `net iface` and `net dns`. Use a reachable TCP test server and a separate MQTT subscriber with a unique client ID. Do not send sensitive data to the public broker.
+- Start on cellular, then connect Ethernet while publishing. Confirm the old lease remains through client cleanup, a single generation change, the Ethernet default and DHCP DNS, MQTT SUBACK, TCP receipt and no recurring stale gateway errors. Record any close timeout.
+- Remove Ethernet and confirm ECM DHCP, CID 1 DNS, fresh sessions and receipt. Repeat with no DHCP, no gateway and no DNS on the Ethernet candidate.
+- Repeat five modem power cycles. Check for USB faults, leaks and repeated reconnects. Monitor stack and packet pool headroom during a longer run.
+
+See [automatic ECM integration](18_automatic_ecm.md) for commands. Treat the build as a hardware acceptance candidate until the checks above pass.

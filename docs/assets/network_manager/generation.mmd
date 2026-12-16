@@ -1,0 +1,17 @@
+flowchart TD
+    A["Current connection · Generation N"]
+    B{"Selected path lost or replaced?"}
+    C["Keep generation N · Same lease or unrelated event"]
+    D["Clear READY · Increment generation · Wake both clients"]
+    E["Refresh route and DNS · Publish READY when IPv4 is usable"]
+    F["MQTT · Reject stale broker results · Abort old client and resolve again"]
+    G["TCP · Reject stale connect or I/O · Close old socket and reconnect"]
+    H["New sessions · Generation N + 1"]
+    A --> B
+    B -->|No| C
+    B -->|Yes| D
+    D --> E
+    E --> F
+    E --> G
+    F --> H
+    G --> H

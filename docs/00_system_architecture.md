@@ -2,7 +2,7 @@
 
 **Project:** IoT-Edge · Zephyr v4.5.0 + local USB host series · STM32 NUCLEO-H563ZI  
 **Revision:** USB host and cellular lifecycle  
-**Date:** 2026-12-14
+**Date:** 2026-12-16
 
 ## 1. Purpose and scope
 
@@ -38,6 +38,7 @@ flowchart TD
   TCP --> NET
   NET --> ETH[Onboard Ethernet]
   NET --> ECM[USB CDC-ECM]
+  MM -->|ECM status and CID 1 DNS| NET
   SHELL --> MM[Modem Manager and AT Client]
   MM --> PIPE[Modem Pipe and UART backend]
   PIPE --> VS[Vendor Serial]
@@ -60,17 +61,17 @@ The JSON module is a synchronous codec, not a thread or a publisher; the Telemet
 
 | Component | Current behavior | Next work |
 |---|---|---|
-| Network Manager | Default Ethernet interface, DHCP, readiness events | Multiple interfaces, recovery policies |
+| Network Manager | Ethernet and ECM priority, DHCP, DNS and route generation | Verify ordered handover on target |
 | Device providers | GPIO, PWM, UART, MCU temperature, simulated GNSS, I/O, system info | Physical GNSS, more sensors, DMA |
 | Configuration Manager | Embedded defaults, validated RAM snapshots, field/JSON updates, events, per-service persistence | Remaining persistence acceptance; factory reset deferred |
 | JSON Schema | Single shared application models, native descriptors and generic encode/decode | Boundary and schema compatibility tests |
 | Telemetry Manager | Four independent reporting periods; Zbus publication | Runtime scheduling stress tests |
-| MQTT Client | DNS, connect, subscribe, poll, keepalive, QoS 0 publish, reconnect | Active-session config changes, real state reporting |
+| MQTT Client | MQTT 3.1.1, session guards, QoS 0, runtime updates, reconnect | External delivery and closure regression |
 | TCP Client | Persistent IPv4 session, reconnect, Zbus subscriber and newline framing | Target regression and receive parser |
 | HTTP Server | Embedded UI, status, GNSS, system info, service configuration endpoints | Concurrency/security/resource tests |
 | TCP Server / UDP / HTTP Client / FTP Client | Configuration contract only | Implement transport services |
-| Modem Manager | USB host startup, pipe reopen, manual AT | SIM, registration and automatic AT handshake |
-| USB cellular data | CDC-ECM Ethernet interface, manual route selection | Active hotplug and DNS regression |
+| Modem Manager | USB hot-plug, serialized AT, SIM, registration, CID 1 and ECM | Extended power-cycle testing |
+| USB cellular data | CDC-ECM, automatic selection, context DNS with DHCP fallback | Long-duration traffic checks |
 | Command Manager / SMF | Deferred | Reconsider after network lifecycle work |
 
 ## 5. Configuration and IPC
@@ -87,7 +88,7 @@ The outbound Zbus channel carries bounded encoded JSON messages. Message Subscri
 |---|---|
 | Main | Initialization and startup error handling |
 | Modem worker | Own host startup, wait for Vendor Serial and drain the AT pipe |
-| Network management callbacks | Track default interface readiness |
+| Network management callbacks | Record link events and schedule selection in one work item |
 | Telemetry thread | Deadline-driven report generation |
 | MQTT thread | Own MQTT session and subscriber queue |
 | TCP thread | Persistent socket lifecycle and independent subscriber queue |
@@ -146,10 +147,10 @@ The embedded browser assets are generated into gzip include files at build time.
 | 7 | TCP Server / UDP / HTTP Client / FTP Client | Configuration ready, transport pending |
 | 8 | Command Manager | Deferred by project decision |
 | 9 | SMF / UART DMA | Planned learning topics |
-| 10 | USB Host and multiple interfaces | AT and ECM integrated. Policy stored. Automatic selection pending |
+| 10 | USB Host and multiple interfaces | Ethernet and cellular implemented. Wi-Fi policy only |
 | 11 | Security, watchdog, diagnostics, FOTA | Planned |
 
-See [TCP Client](09_tcp_client.md) for the implemented lifecycle and [JSON Schema](08_json_schema.md) for the shared model refactoring. Next implement the [Network Manager and Modem Manager plan](16_manager_roadmap.md). Finish outstanding persistence acceptance checks separately. Factory reset is deferred by project decision.
+See [TCP Client](09_tcp_client.md) for the implemented lifecycle and [JSON Schema](08_json_schema.md) for the shared model refactoring. See [Modem Manager](16_modem_manager.md) and [Network Manager](17_network_manager.md) for current behavior. Finish outstanding persistence acceptance checks separately. Factory reset is deferred by project decision.
 
 ## 9. Target architecture and historical illustrations
 

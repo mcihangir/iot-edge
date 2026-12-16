@@ -1,110 +1,26 @@
-
 # IoT Edge
 
-A modular Zephyr RTOS-based IoT edge platform for connectivity, telemetry, data processing, and remote device management.
+Zephyr application for STM32 NUCLEO-H563ZI and Telit LE910C4-WWX. The application selects between wired Ethernet and USB CDC-ECM. The modem worker owns AT transactions and manages CID 1. TCP and MQTT keep their threads and rebuild sockets after route changes.
 
-## Overview
+## Install and verify
 
-IoT Edge is an embedded firmware project designed to provide a scalable and modular architecture for IoT devices, telemetry systems, data terminals, and industrial communication applications.
+Start with [release notes and acceptance criteria](docs/HANDOFF.md). For the existing patched Windows workspace, copy the application overlay into `applications/iot-edge`, preserving its directory structure. Run from that application directory in the activated Zephyr environment.
 
-The project is initially developed on the STM32 platform and aims to support multiple hardware platforms and communication interfaces.
-
-## Hardware Platform
-
-- Board: STM32 NUCLEO-H563ZI
-- MCU: STM32H563ZI
-- Architecture: ARM Cortex-M33
-
-## Software Platform
-
-- Zephyr RTOS
-- C/C++
-- West
-- CMake
-- Kconfig
-- Device Tree
-
-## Existing Features
-
-Features developed in the initial firmware project and planned for migration:
-
-- Multithreading and synchronization
-- GPIO and interrupt handling
-- UART communication
-- Semaphore-based event handling
-- Workqueues and delayed work
-- Internal temperature sensor monitoring
-- PWM-based LED control
-
-## Development Roadmap
-
-### Connectivity
-
-- [ ] Ethernet
-- [ ] DHCP and DNS
-- [ ] TCP/IP and Socket API
-- [ ] MQTT Publish/Subscribe
-- [ ] TLS-secured communication
-- [ ] LTE/5G modem integration
-- [ ] PPP connectivity
-- [ ] USB Host support
-
-### Internal Communication
-
-- [ ] Message Queue
-- [ ] FIFO
-- [ ] Mutex and Event
-- [ ] Zbus Publish/Subscribe
-- [ ] State Machine Framework (SMF)
-
-### Hardware and System Services
-
-- [ ] DMA
-- [ ] I2C and SPI
-- [ ] Custom device drivers
-- [ ] Watchdog
-- [x] Non-volatile storage (Settings/NVS; target validation pending)
-- [ ] Power management
-- [ ] MCUboot and firmware updates
-- [ ] System monitoring and diagnostics
-
-### Testing and Optimization
-
-- [ ] Unit and integration testing
-- [ ] Ztest and Twister
-- [ ] Memory and stack optimization
-- [ ] Performance analysis
-- [ ] Error handling and automatic recovery
-
-## Architecture
-
-The firmware architecture is designed around the following layers:
-
-- Application Layer
-- System Services
-- Internal Communication (IPC and Zbus)
-- Connectivity and Networking
-- Zephyr RTOS Kernel
-- Device Drivers
-- Hardware Abstraction Layer
-
-## Build and Flash
-
-Build the application from the Zephyr workspace:
-
-```sh
-west build -b nucleo_h563zi <path-to-iot-edge> -p always
+```powershell
+python patches/dependency_patches.py verify ../..
+west build -p always -b nucleo_h563zi -d build .
 ```
 
-Flash the firmware:
+For new dependency checkouts read the [patch instructions](patches/README.md) first. The archive contains application sources and dependency patches. The SDK and upstream repositories are separate. The historical `usb-lifecycle-analysis/` directory contains reference snapshots excluded from the build. Never copy those files over the live drivers.
 
-```sh
-west flash
-```
+## Operation
 
-## Project Status
+- Ethernet has priority 1 and cellular has priority 3. Wi-Fi has a reserved configuration entry with no active driver in this application.
+- The default cellular profile uses APN `internet` and no credentials. Cellular can start automatically, including while roaming. Verify the saved profile and billing conditions before powering the modem.
+- NVS settings override [firmware defaults](config/default_config.json). The default MQTT endpoint is `broker.hivemq.com:1883`. Use a distinct client ID per board. HTTP and MQTT use cleartext development transports. Use test data on a trusted network.
+- Zbus distributes telemetry to independent clients. The application includes local web and shell configuration, TCP, MQTT, simulated GNSS and board I/O.
 
-Under active development.
+[Documentation](docs/README.md) · [Modem](docs/16_modem_manager.md) · [Network](docs/17_network_manager.md) · [MQTT](docs/07_mqtt_service.md) · [Tests](docs/18_automatic_ecm.md)
 
 ## Author
 

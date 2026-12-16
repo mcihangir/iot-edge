@@ -40,7 +40,7 @@ int config_get(enum config_id id,
 #if defined(CONFIG_APP_CONFIG_RUNTIME)
 
 /**
- * @brief Encode service configuration into JSON format.
+ * @brief Encode service configuration into JSON format. Cellular passwords are masked.
  *
  * @param[in]  service Configuration service name.
  * @param[out] buffer  Output JSON buffer.
@@ -60,6 +60,7 @@ int config_get_json(const char *service,
  * @param[in,out] json    Mutable JSON input buffer.
  * @param[in]     length  JSON input length in bytes.
  *
+ * @note Eight asterisks preserve the cellular password. An empty string clears it.
  * @note Fields not present in the JSON input retain their current values.
  * @note When persistence is enabled, changed service JSON is saved before RAM commit.
  * @note A configuration change event is published only if values change.
@@ -71,7 +72,7 @@ int config_set_json(const char *service,
                     size_t length);
 
 /**
- * @brief Get a configuration field as a string.
+ * @brief Get a configuration field as a string. Cellular passwords are masked.
  *
  * @param[in]  service Configuration service name.
  * @param[in]  field   Configuration field name.

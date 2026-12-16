@@ -1,6 +1,6 @@
 # 10 — Web Management Interface
 
-The Network page edits three enable flags and three priorities. It sends nested partial updates and verifies them by reading the stored policy back. See [network configuration](14_network_config.md).
+The Network page edits three enable flags, three priorities and the cellular profile. Password read-back confirms only whether a password is set. It sends nested partial updates and verifies them by reading the stored policy back. See [network configuration](14_network_config.md).
 
 
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  

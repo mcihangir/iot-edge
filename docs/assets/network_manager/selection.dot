@@ -1,0 +1,37 @@
+digraph flow {
+graph [bgcolor="white",pad=0.24,nodesep=0.32,ranksep=0.32,splines=polyline]
+node [shape=box,style="filled,rounded",fontname="DejaVu Sans",fontsize=13,margin="0.20,0.12",color="#95b7ce",fillcolor="#eef6fc",fontcolor="#143550"]
+edge [color="#57758e",fontname="DejaVu Sans",fontsize=11,fontcolor="#27485e",arrowsize=0.68]
+A [label="Link, address, policy or modem event" fillcolor="#123754",fontcolor="white",color="#123754"]
+B [label="Rescan Ethernet and ECM\nRead network policy and loss flags" ]
+C [label="Usable preferred IPv4 address?" shape=hexagon,fillcolor="#e5ecff",color="#869edd"]
+D [label="Identify best usable route" fillcolor="#d9f4ea",color="#49a890"]
+E [label="Better eligible candidate?" shape=hexagon,fillcolor="#e5ecff",color="#869edd"]
+F [label="Eligible link outside cooldown?" shape=hexagon,fillcolor="#e5ecff",color="#869edd"]
+G [label="DISCONNECTED · Wait for event or retry" fillcolor="#fff2d9",color="#d7a04c"]
+H [label="Set default before cold DHCP\nCONNECTING" ]
+I [label="Start or follow DHCP · 25 s deadline" ]
+J [label="Lease and preferred address?" shape=hexagon,fillcolor="#e5ecff",color="#869edd"]
+K [label="Release owned probe\n30 s cooldown" fillcolor="#fff2d9",color="#d7a04c"]
+L [label="Check Ethernet gateway and DNS\nPlanned switch: client close up to 2 s\nSwitch default and release old lease" ]
+M [label="Bind selected DNS (CID 1 or DHCP)" ]
+N [label="READY · Local IPv4 available" fillcolor="#d9f4ea",color="#49a890"]
+O [label="MQTT and TCP check generation" fillcolor="#123754",fontcolor="white",color="#123754"]
+A -> B
+B -> C
+C -> D [label="Yes"]
+D -> E
+E -> L [label="No"]
+E -> I [label="Yes, keep current default"]
+C -> F [label="No"]
+F -> G [label="No"]
+F -> H [label="Yes"]
+H -> I
+I -> J
+J -> K [label="Timeout"]
+K -> B [label="Re-evaluate"]
+J -> L [label="Yes"]
+L -> M
+M -> N
+N -> O
+}

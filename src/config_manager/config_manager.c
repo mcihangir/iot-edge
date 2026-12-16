@@ -18,6 +18,8 @@
 #include <stdlib.h>
 
 #include "config_manager.h"
+#include "network_manager.h"
+#include "modem_manager.h"
 #include "json_schema.h"
 
 #if defined(CONFIG_APP_CONFIG_PERSISTENT)
@@ -137,6 +139,47 @@ static const struct config_service *config_find_by_id(enum config_id id)
     return NULL;
 }
 
+#define PASSWORD_MASK "********"
+
+/** @brief Validate an optional APN consisting of dot-separated labels. */
+static bool valid_apn(const char *apn)
+{
+    size_t label = 0;
+
+    if (!*apn) {
+        return true;
+    }
+    for (const char *p = apn; *p; ++p) {
+        char c = *p;
+
+        if (c == '.') {
+            if (!label || p[-1] == '-') {
+                return false;
+            }
+            label = 0;
+            continue;
+        }
+        if (!(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') && !(c == '-' && label)) {
+            return false;
+        }
+        if (++label > 63) {
+            return false;
+        }
+    }
+    return label && apn[strlen(apn) - 1] != '-';
+}
+
+/** @brief Keep control characters out of shell output and future modem commands. */
+static bool valid_credential(const char *value)
+{
+    for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
+        if (*p < 32 || *p == 127) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /**
  * @brief Validate service configuration values.
  *
@@ -150,16 +193,25 @@ static int config_validate(enum config_id id, const void *data)
     switch (id) {
     case CONFIG_NETWORK_POLICY: {
         const struct network_config *cfg = data;
-        const struct network_interface_config *links[] = {
-            &cfg->ethernet, &cfg->wifi, &cfg->cellular
+        const struct cellular_config *cell = &cfg->cellular;
+        const struct network_interface_config links[] = {
+            cfg->ethernet, cfg->wifi, { .enabled = cell->enabled, .priority = cell->priority }
         };
+        const char *auth = cell->authentication;
+
+        if (strcmp(auth, "none") && strcmp(auth, "pap") && strcmp(auth, "chap")) {
+            return -EINVAL;
+        }
+        if (!valid_apn(cell->apn) || !valid_credential(cell->username) || !valid_credential(cell->password) || !strcmp(cell->password, PASSWORD_MASK)) {
+            return -EINVAL;
+        }
 
         for (size_t i = 0; i < ARRAY_SIZE(links); i++) {
-            if (links[i]->priority < 1 || links[i]->priority > 255) {
+            if (links[i].priority < 1 || links[i].priority > 255) {
                 return -ERANGE;
             }
             for (size_t j = 0; j < i; j++) {
-                if (links[i]->enabled && links[j]->enabled && links[i]->priority == links[j]->priority) {
+                if (links[i].enabled && links[j].enabled && links[i].priority == links[j].priority) {
                     return -EINVAL;
                 }
             }
@@ -684,6 +736,17 @@ static int config_commit(const struct config_service *descr,
 static void config_publish_event(enum config_id id)
 {
     k_event_post(&config_event, BIT(id));
+#if defined(CONFIG_APP_NETWORKING)
+    network_manager_client_changed(id);
+#endif
+    if (id == CONFIG_NETWORK_POLICY) {
+#if defined(CONFIG_APP_NETWORKING)
+        network_manager_refresh();
+#endif
+#if defined(CONFIG_APP_MODEM_MANAGER)
+        modem_manager_refresh();
+#endif
+    }
 }
 
 /**
@@ -715,7 +778,17 @@ int config_get_json(const char *service, char *buffer, size_t size)
 
     k_mutex_lock(&config_mutex, K_FOREVER);
 
-    ret = json_encode(descr->schema, data, buffer, size);
+    if (descr->id == CONFIG_NETWORK_POLICY) {
+        struct network_config view = runtime_config.network;
+
+        memset(view.cellular.password, 0, sizeof(view.cellular.password));
+        if (runtime_config.network.cellular.password[0]) {
+            memcpy(view.cellular.password, PASSWORD_MASK, sizeof(PASSWORD_MASK));
+        }
+        ret = json_encode(descr->schema, &view, buffer, size);
+    } else {
+        ret = json_encode(descr->schema, data, buffer, size);
+    }
 
     k_mutex_unlock(&config_mutex);
 
@@ -759,6 +832,12 @@ int config_set_json(const char *service, char *json, size_t length)
     ret = config_decode_update(descr, data, json, length, &temporary);
     if (ret < 0) {
         goto exit;
+    }
+
+    /* Allow a GET response to be PUT back without replacing a secret. */
+    if (descr->id == CONFIG_NETWORK_POLICY && !strcmp(temporary.network.cellular.password, PASSWORD_MASK)) {
+        memcpy(temporary.network.cellular.password, runtime_config.network.cellular.password,
+               sizeof(temporary.network.cellular.password));
     }
 
     ret = config_commit(descr, data, &temporary);
@@ -834,10 +913,10 @@ int config_get_field(const char *service,
         break;
 
     case JSON_TOK_STRING_BUF:
-        ret = snprintf(value,
-                       size,
-                       "%s",
-                       (const char *)data);
+        if (data == (const void *)runtime_config.network.cellular.password && *(const char *)data) {
+            data = PASSWORD_MASK;
+        }
+        ret = snprintf(value, size, "%s", (const char *)data);
         break;
 
     default:

@@ -1,4 +1,4 @@
-# IoT-Edge dependency restore kit · 14 December 2026
+# IoT-Edge dependency restore kit · 16 December 2026
 
 NUCLEO-H563ZI · Telit LE910C4-WWX · native Zephyr Ethernet over USB CDC-ECM · USB Vendor Serial for AT.
 
@@ -7,6 +7,16 @@ NUCLEO-H563ZI · Telit LE910C4-WWX · native Zephyr Ethernet over USB CDC-ECM ·
 ## Which archive is this?
 
 Read `provenance` in `manifest.json`. The source archive lacked 03–05 and a manifest. The distributed reconstruction includes all three patches. Chapter 9 helpers, CDC structures and build registration were inferred from the supplied post-import files. Reversing 07 and 06 recovered the ECM import body. These patches reproduce the supplied files in a local fixture. Their original Git diffs and any additional files in those commits require the original objects. The reconstructed manifest checks 12 target blobs. Only an export with both target tree IDs certifies the complete tracked trees against the original workspace.
+
+## Verify an already patched workspace
+
+From `applications/iot-edge` run the following read-only check. It uses the existing workspace layout under `deps`.
+
+```powershell
+python patches/dependency_patches.py verify ../..
+```
+
+This command verifies the 14 patch checksums and the 12 target files in the supplied manifest. It normalizes CRLF only for source comparison. Missing or different files produce a nonzero exit. Preserve local work and inspect the differences before deciding how to reconcile them. No patch is applied. A match covers the listed files only. Use the original Git workflow below for whole-tree comparison.
 
 ## Existing development workspace
 
@@ -56,4 +66,4 @@ Local chain after the Zephyr base is `fc5c4f7767c`, `978a90ef13a`, `11a85577446`
 
 ## Verification boundary
 
-Independent local fixture checks exercised sequence replay, preflight, installation, repeat installation and export with substitute Git IDs. The fixture used supplied source snapshots and reconstructed context for unavailable board/DTS files. PowerShell on Windows, full upstream tree replay, a fresh firmware build and target testing of the restored archive remain outstanding. See HANDOFF.md and the companion documentation chapters 12–16. Keep a matching ELF with each test log.
+Release checks and remaining limits are recorded in [HANDOFF.md](HANDOFF.md). Keep a matching ELF with each board log.

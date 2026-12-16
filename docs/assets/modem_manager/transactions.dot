@@ -1,0 +1,24 @@
+digraph flow {
+graph [bgcolor="white",pad=0.24,nodesep=0.32,ranksep=0.32,splines=polyline]
+node [shape=box,style="filled,rounded",fontname="DejaVu Sans",fontsize=13,margin="0.20,0.12",color="#95b7ce",fillcolor="#eef6fc",fontcolor="#143550"]
+edge [color="#57758e",fontname="DejaVu Sans",fontsize=11,fontcolor="#27485e",arrowsize=0.68]
+A [label="Shell · modem AT or direct AT" fillcolor="#123754",fontcolor="white",color="#123754"]
+B [label="One pending request" ]
+C [label="Automatic profile checks" fillcolor="#123754",fontcolor="white",color="#123754"]
+D [label="Modem worker · exchange()" ]
+E [label="at_client_send() → Modem Pipe → USB UART" ]
+F [label="RX chunks → receive() → parse_line()" ]
+G [label="Transaction outcome" shape=hexagon,fillcolor="#e5ecff",color="#869edd"]
+H [label="Final OK or error\nComplete current request" fillcolor="#d9f4ea",color="#49a890"]
+I [label="Timeout\nDrain late data and probe again" fillcolor="#fff2d9",color="#d7a04c"]
+J [label="Pipe closed\nClear pending request and reopen" fillcolor="#fff2d9",color="#d7a04c"]
+A -> B
+B -> D
+C -> D
+D -> E
+E -> F
+F -> G
+G -> H [label="Final result"]
+G -> I [label="Deadline"]
+G -> J [label="USB loss"]
+}

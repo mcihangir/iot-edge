@@ -22,7 +22,7 @@
 
 LOG_MODULE_REGISTER(at_client, CONFIG_APP_LOG_LEVEL);
 
-#define AT_TX_BUFFER_SIZE 128
+#define AT_TX_BUFFER_SIZE 192
 #define AT_RX_BUFFER_SIZE 128
 
 static struct modem_pipe *modem_pipe;
@@ -135,7 +135,12 @@ int at_client_send(const char *command, at_client_rx_cb_t callback, void *user_d
     return 0;
 }
 
-void at_client_process_rx(void)
+void at_client_wake(void)
+{
+    k_sem_give(&rx_ready);
+}
+
+void at_client_process_rx(k_timeout_t timeout)
 {
     uint8_t buf[AT_RX_BUFFER_SIZE];
     at_client_rx_cb_t callback;
@@ -144,10 +149,10 @@ void at_client_process_rx(void)
     int ret;
 
     /* Wait for RX data or pipe closure. */
-    k_sem_take(&rx_ready, K_FOREVER);
+    k_sem_take(&rx_ready, timeout);
 
     /* Drain available RX data while the pipe is open. */
-    while (at_client_is_ready()) {
+    for (int i = 0; i < 8 && at_client_is_ready(); i++) {
 
         ret = modem_pipe_receive(modem_pipe, buf, sizeof(buf));
 
@@ -156,7 +161,7 @@ void at_client_process_rx(void)
                 LOG_WRN("Modem RX failed: %d", ret);
             }
 
-            break;
+            return;
         }
 
         k_mutex_lock(&tx_lock, K_FOREVER);
@@ -172,4 +177,5 @@ void at_client_process_rx(void)
             callback(buf, (size_t)ret, user_data);
         }
     }
+    at_client_wake();
 }

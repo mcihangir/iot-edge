@@ -53,6 +53,7 @@ static int cmd_modem(const struct shell *sh, size_t argc, char **argv)
     if (argc == 1 || argv[1][0] == '\0') {
         shell_print(sh, "Modem pipe: %s",
                     modem_manager_is_ready() ? "READY" : "NOT READY");
+        shell_print(sh, "Data session: %s", modem_manager_status());
         return 0;
     }
 

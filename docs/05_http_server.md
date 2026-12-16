@@ -81,7 +81,7 @@ static int status_handler(struct http_client_ctx *client, enum http_data_status 
 | GET | `/api/v1/status` | Network, uptime, temperature, IP and reported states |
 | GET | `/api/v1/system/info` | Hardware/firmware identity |
 | GET | `/api/v1/gnss` | Simulated GNSS data |
-| GET/PUT | `/api/v1/config/network` | Network selection policy |
+| GET/PUT | `/api/v1/config/network` | Network selection policy and cellular profile with masked password |
 | GET/PUT | `/api/v1/config/telemetry` | Telemetry configuration |
 | GET/PUT | `/api/v1/config/tcp-client` | TCP Client configuration |
 | GET/PUT | `/api/v1/config/tcp-server` | TCP Server configuration |
@@ -90,7 +90,7 @@ static int status_handler(struct http_client_ctx *client, enum http_data_status 
 | GET/PUT | `/api/v1/config/http-client` | HTTP Client configuration |
 | GET/PUT | `/api/v1/config/ftp-client` | FTP Client configuration |
 
-System, Network and I/O Control configuration endpoints are not registered in the supplied HTTP patch. A configured service is not necessarily implemented.
+System and I/O Control configuration endpoints are not registered in the supplied HTTP patch. A configured service is not necessarily implemented.
 
 ### 5.1 Status
 

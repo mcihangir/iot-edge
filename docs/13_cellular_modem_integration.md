@@ -2,7 +2,7 @@
 
 **Project:** IoT-Edge · STM32 NUCLEO-H563ZI · Telit LE910C4-WWX · Zephyr v4.5.0  
 **Updated:** 2026-12-14  
-**Status:** Manual USB AT and native CDC-ECM IP connectivity implemented. Automatic cellular network selection and full end-to-end regression remain open.
+**Status:** See [automatic ECM and interface management](18_automatic_ecm.md) for the current implementation. The following sections record the earlier manual baseline.
 
 ## 1. Architecture and integrated dependencies
 
@@ -240,4 +240,4 @@ Select the observed ECM interface before DHCP in this manual setup. The app curr
 
 ## 8. What remains open
 
-The SIM-free run showed pipe reopening and initial AT commands occasionally without an immediate OK. No ECM carrier came up in that capture. A separate powered SIM test showed DNS timeouts after a modem power cycle. [Chapter 15](15_usb_validation.md) separates these observations and documents the missing evidence. [Chapter 16](16_manager_roadmap.md) assigns DHCP and default-interface control to the future Network Manager.
+The SIM-free run showed pipe reopening and initial AT commands occasionally without an immediate OK. No ECM carrier came up in that capture. A separate powered SIM test showed DNS timeouts after a modem power cycle. [Chapter 15](15_usb_validation.md) separates these observations and documents the missing evidence. [Chapter 17](17_network_manager.md) documents DHCP and default-interface control.

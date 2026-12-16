@@ -2,7 +2,7 @@
 
 14 December 2026 · NUCLEO-H563ZI · Telit LE910C4-WWX · Zephyr v4.5.0 with local USB changes
 
-**Release decision.** Keep the current USB changes as a development baseline. The latest SIM-free run confirms repeated enumeration and pipe reopening. Active ECM traffic after the final controller changes, cold modem restart with DNS recovery, long-duration resource use and a build restored from the archive are still open.
+**Historical test record.** The following observations predate the CID 1 DNS and route-switch updates. See [release handoff](HANDOFF.md) for the present validation boundary.
 
 ## Fault signatures and corrective work
 
@@ -65,4 +65,4 @@ Use bounded per-session counters or a short diagnostic build. Do not log payload
 4. Compare idle baselines after queues drain. Record USB transfer and buffer usage, network pool availability, socket/FD counts, thread stack headroom and failed allocations. Separate retained pools, TCP teardown timers and actual monotonic growth. A crash-free log cannot establish leak freedom.
 5. Repeat with onboard Ethernet and a second DHCP source when present. Test the USB device role separately on builds that use it. The UART backend and HAL changes have wider scope than Telit alone.
 
-[Controller](12_usb_host.md) · [Cellular integration](13_cellular_modem_integration.md) · [Manager design](16_manager_roadmap.md)
+[Controller](12_usb_host.md) · [Cellular integration](13_cellular_modem_integration.md) · [Manager design](17_network_manager.md)

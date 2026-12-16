@@ -387,6 +387,9 @@ struct http_config_resource {
  */
 static void http_config_reset(struct http_config_resource *resource)
 {
+    if (resource->request_len) {
+        memset(resource->buffer, 0, resource->request_len);
+    }
     resource->request_len = 0;
     resource->overflow = false;
 }
@@ -661,7 +664,7 @@ HTTP_RESOURCE_DEFINE(gnss_resource,
 
 /* Configuration endpoints: independent buffers, shared implementation. */
 HTTP_CONFIG_RESOURCE_DEFINE(network_config, "/api/v1/config/network",
-                            "network", 512);
+                            "network", 768);
 HTTP_CONFIG_RESOURCE_DEFINE(telemetry_config, "/api/v1/config/telemetry",
                             "telemetry", 512);
 HTTP_CONFIG_RESOURCE_DEFINE(tcp_client_config, "/api/v1/config/tcp-client",

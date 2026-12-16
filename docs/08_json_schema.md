@@ -1,6 +1,6 @@
 # 08 — Central JSON Schema
 
-The network object shares a two-field descriptor across all three interfaces. See [network configuration](14_network_config.md).
+Ethernet and Wi-Fi share a two-field descriptor. Cellular has a dedicated descriptor for enabled, priority, apn, username, password and authentication. See [network configuration](14_network_config.md).
 
 
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  

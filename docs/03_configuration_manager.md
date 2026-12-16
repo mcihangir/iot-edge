@@ -59,7 +59,7 @@ The last complete archive contains the following four-group defaults (historical
     },
     "mqtt_client": {
         "enabled": true,
-        "host": "test.mosquitto.org",
+        "host": "broker.hivemq.com",
         "port": 1883,
         "client_id": "iot-edge-h563zi-test-8f31",
         "publish_topic": "iot-edge/h563zi-test-8f31/telemetry",
@@ -74,7 +74,7 @@ The subsequent manager and schema patches add `udp`, `http_client`, and `ftp_cli
 
 | Service name | Configuration fields |
 |---|---|
-| `network` | ethernet, wifi and cellular with enabled and priority |
+| `network` | interface priorities, enable flags and cellular data profile |
 | `telemetry` | enabled, gnss_interval_ms, sensors_interval_ms, io_interval_ms, system_interval_ms |
 | `tcp_client` | enabled, host, port, connect_timeout_ms, reconnect_interval_ms |
 | `tcp_server` | enabled, bind_address, port, max_clients |
@@ -171,7 +171,7 @@ Field setter checks string capacity, integer conversion and boolean syntax (`tru
 
 `K_EVENT_DEFINE(config_event)` provides one bit per service (`BIT(id)`, maximum 32 IDs). A successful changed commit posts the bit after unlocking. Unchanged or rejected updates do not intentionally post. `config_wait_changed()` uses `k_event_wait_safe()` to consume the bit. Notifications can coalesce; consumers must read the latest snapshot. This is not a queued broadcast to multiple independent consumers of the same bit.
 
-Telemetry waits on its event between deadlines. MQTT waits on its event when disabled or during reconnect delay; it does not apply changed settings inside an active session yet. TCP checks its configuration event during connection and active operation, and waits on it when disabled or retrying.
+Telemetry waits on its event between deadlines. MQTT checks its configuration event during connection and active operation. A change cancels the old session and reloads the stored settings. It can also wake the reconnect wait. TCP checks its configuration event during connection and active operation, and waits on it when disabled or retrying.
 
 ## 9. Shell and HTTP integration
 

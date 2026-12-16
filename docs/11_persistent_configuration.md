@@ -1,6 +1,6 @@
 # 11 — Persistent Configuration
 
-Network changes use `iot_edge/v1/network`. Existing keys remain unchanged. Missing network records leave the embedded network defaults in effect.
+Legacy network records overlay the embedded defaults, retaining missing cellular fields. Stored credentials are plaintext JSON. Network changes use `iot_edge/v1/network`. Existing keys remain unchanged. Missing network records leave the embedded network defaults in effect.
 
 
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  

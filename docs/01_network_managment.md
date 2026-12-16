@@ -1,5 +1,7 @@
 # Ethernet Integration Guide — STM32 NUCLEO-H563ZI
 
+> Historical baseline. See [Chapter 18](18_automatic_ecm.md) for the implemented managers and pending target validation.
+
 **Project:** IoT Edge | **Platform:** Zephyr v4.5.0 with local USB host support | **Board:** `nucleo_h563zi`
 
 This guide is a technical reference, not a terminal transcript. Source-level findings are distinguished from proposed application integration.
@@ -393,7 +395,7 @@ The archived `prj.conf` enables `CONFIG_NET_DHCPV4`, `CONFIG_DNS_RESOLVER`, `CON
 
 The current manager starts DHCP on the startup default and filters callbacks by default interface. A disconnected onboard port can leave a healthy ECM link without DHCP. In the observed board layout, inspect `net iface`, select `net iface default 2`, then issue `net dhcpv4 client start 2` if needed. Adapt the index to the detected ECM device. Confirm the address and gateway, then check `net dns`. The tested working tree also flushes the affected interface ARP entries on DOWN. This did not cure cold-start DNS failure.
 
-Stored [priorities](14_network_config.md) do not yet drive network operations. The [planned manager](16_manager_roadmap.md) must watch all candidates and handle address removal even without carrier loss. Test cable removal, renewed leases, interface-up races, and DNS failure. Static IP, cellular PPP and Wi-Fi remain future work.
+The [Network Manager](17_network_manager.md) consumes the stored [priorities](14_network_config.md) and handles address removal and link loss. Test cable removal, renewed leases, interface-up races, and DNS failure. Static IP, cellular PPP and Wi-Fi remain future work.
 
 ## 7. Enable and disable policy
 

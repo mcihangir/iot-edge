@@ -1,10 +1,10 @@
 # IoT-Edge Documentation
 
-**14 December 2026 · NUCLEO-H563ZI · Zephyr v4.5.0 plus local USB changes · Telit LE910C4-WWX**
+**16 December 2026 · NUCLEO-H563ZI · Zephyr v4.5.0 plus local USB changes · Telit LE910C4-WWX**
 
-Read the [Turkish handoff](HANDOFF.md) first for the next development session. For a new workspace use the companion patches archive and its README. The application remains a separate Git checkout.
+Start with the [release handoff](HANDOFF.md). See the [dependency kit](../patches/README.md) for new workspaces.
 
-The last SIM-free run reached 15 USB detections and 14 removals without a recorded Bus Fault. Cold modem restart can still leave DNS unanswered with a valid DHCP lease. Active traffic after the final driver changes remains unverified. Chapters 12–15 describe what was implemented and observed. Chapter 16 describes future behavior.
+Chapters 12–15 record the USB bring-up and earlier DNS investigation. Chapters 16–18 describe the current modem, route policy, DNS source and acceptance tests. The handoff distinguishes earlier board logs from the current host regression suite.
 
 Older subsystem chapters and images retain historical examples from the 4.3 migration. Use the current source and generated build configuration for exact values.
 
@@ -26,7 +26,9 @@ Older subsystem chapters and images retain historical examples from the 4.3 migr
 | [13](13_cellular_modem_integration.md) | Telit USB composition, AT and Ethernet data paths |
 | [14](14_network_config.md) | Stored priority and enable flags |
 | [15](15_usb_validation.md) | Fault evidence, run-by-run validation, DNS and acceptance checks |
-| [16](16_manager_roadmap.md) | Proposed interface selection, DHCP, session ownership and modem checks |
+| [16](16_modem_manager.md) | Modem Manager, SIM, registration, AT transactions and ECM activation |
+| [17](17_network_manager.md) | Network Manager, DHCP, DNS, route selection and client lifetime |
+| [18](18_automatic_ecm.md) | Automatic ECM, route changes and test plan |
 
 ## Parallel application checks
 
@@ -36,4 +38,4 @@ Preserve the existing configuration, telemetry and HTTP regression coverage. Che
 
 Existing illustrations are preserved, grouped under `assets/architecture/`, `networking/`, `logging/`, `configuration_manager/`, `shell_interface/`, `http_server/`, `telemetry_manager/` `mqtt_service/` `tcp_client/` and `persistent_configuration/`. Architecture and older configuration illustrations may show historical design assumptions. Current API descriptions and Mermaid diagrams take precedence over those older illustrations. See [asset index](assets/README.md) for provenance.
 
-The original chapter filenames are retained. The updated text supersedes earlier startup and ownership diagrams.
+The current manager diagrams are embedded as SVG. Mermaid and Graphviz sources accompany each diagram.

@@ -91,6 +91,8 @@ static void client_wait(k_timeout_t timeout)
 #endif
 }
 
+static uint32_t session_generation;
+
 /**
  * @brief Check whether the TCP session can continue.
  *
@@ -104,7 +106,7 @@ static int client_check(void)
         return -ECANCELED;
     }
 #endif
-    if (network_manager_get_state() != NETWORK_STATE_READY) {
+    if (network_manager_get_state() != NETWORK_STATE_READY || session_generation != network_manager_generation()) {
         return -ENETDOWN;
     }
 
@@ -357,6 +359,7 @@ static void client_disconnect(struct tcp_session *session)
     }
 
     if (session->sock >= 0) {
+        network_manager_prepare_tcp_close(session->sock, session_generation);
         if (zsock_close(session->sock) < 0) {
             LOG_WRN("TCP close failed: %d", errno);
         }
@@ -409,7 +412,12 @@ static void tcp_client_thread(void *p1, void *p2, void *p3)
 
         atomic_set(&current_state, TCP_CLIENT_STATE_WAITING_NETWORK);
         ret = network_manager_wait_ready(K_MSEC(TCP_POLL_TIMEOUT_MS));
-        if (ret != 0 || client_check() < 0) {
+        if (ret != 0) {
+            continue;
+        }
+        session_generation = network_manager_begin_attempt(CONFIG_TCP_CLIENT);
+        if (client_check() < 0) {
+            network_manager_end_attempt(CONFIG_TCP_CLIENT);
             continue;
         }
 
@@ -455,6 +463,7 @@ static void tcp_client_thread(void *p1, void *p2, void *p3)
 
         /* One cleanup path for every socket, including failed prepare. */
         client_disconnect(&session);
+        network_manager_end_attempt(CONFIG_TCP_CLIENT);
 
         if (ret == -ECANCELED) {
             LOG_INF("TCP configuration changed");
@@ -468,8 +477,8 @@ static void tcp_client_thread(void *p1, void *p2, void *p3)
 
         LOG_WRN("TCP ended: %d; retry in %d ms", ret,
                 (int)config.reconnect_interval_ms);
-        client_wait(K_MSEC(config.reconnect_interval_ms > 0 ?
-                           config.reconnect_interval_ms : 1000));
+        network_manager_wait_change(CONFIG_TCP_CLIENT, session_generation, K_MSEC(config.reconnect_interval_ms > 0 ?
+                                    config.reconnect_interval_ms : 1000));
     }
 }
 

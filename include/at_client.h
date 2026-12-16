@@ -8,6 +8,7 @@
 #ifndef APP_AT_CLIENT_H_
 #define APP_AT_CLIENT_H_
 
+#include <zephyr/kernel.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -26,7 +27,7 @@ bool at_client_is_ready(void);
 
 /**
  * @brief Submit a complete AT command with a trailing carriage return.
- * @param command Null-terminated command without CR/LF (max. 127 bytes).
+ * @param command Null-terminated command without CR/LF (max. 191 bytes).
  * @param callback Receive callback for subsequent modem data.
  * @param user_data Callback context, which must remain valid.
  * @return 0 if all bytes were accepted, negative errno otherwise.
@@ -36,6 +37,9 @@ int at_client_send(const char *command, at_client_rx_cb_t callback,
                    void *user_data);
 
 /** @brief Wait for an RX event and process available modem data. */
-void at_client_process_rx(void);
+void at_client_process_rx(k_timeout_t timeout);
+
+/** @brief Interrupt the worker wait for a request or configuration change. */
+void at_client_wake(void);
 
 #endif /* APP_AT_CLIENT_H_ */

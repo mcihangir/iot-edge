@@ -1,6 +1,6 @@
 # 04 — Shell Interface
 
-Use `config get network`, `config get network wifi.enabled` and `config set network wifi.enabled true`. See [network policy](14_network_config.md). Older command listings below show earlier versions.
+Use `config get network cellular.apn`, `config get network`, `config get network wifi.enabled` and `config set network wifi.enabled true`. See [network policy](14_network_config.md). Older command listings below show earlier versions.
 
 
 **Project:** IoT-Edge · Zephyr v4.5.0 (includes earlier v4.3.0 examples)  

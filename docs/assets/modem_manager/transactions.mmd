@@ -1,0 +1,20 @@
+flowchart TD
+    A["Shell · modem AT or direct AT"]
+    B["One pending request"]
+    C["Automatic profile checks"]
+    D["Modem worker · exchange()"]
+    E["at_client_send() → Modem Pipe → USB UART"]
+    F["RX chunks → receive() → parse_line()"]
+    G{"Transaction outcome"}
+    H["Final OK or error · Complete current request"]
+    I["Timeout · Drain late data and probe again"]
+    J["Pipe closed · Clear pending request and reopen"]
+    A --> B
+    B --> D
+    C --> D
+    D --> E
+    E --> F
+    F --> G
+    G -->|Final result| H
+    G -->|Deadline| I
+    G -->|USB loss| J

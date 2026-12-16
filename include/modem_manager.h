@@ -20,9 +20,17 @@ int modem_manager_init(void);
 /** @brief Return true when the AT pipe is open. */
 bool modem_manager_is_ready(void);
 
+/** @brief Current state of the automatic data session. */
+const char *modem_manager_status(void);
+bool modem_manager_ecm_active(void);
+void modem_manager_refresh(void);
+
+/** @brief Copy up to two active CID 1 DNS addresses in network byte order. */
+bool modem_manager_get_dns(uint32_t servers[2]);
+
 /**
  * @brief Submit a manual AT command to the modem.
- * @return 0 when queued to the pipe, negative errno otherwise.
+ * @return 0 when queued to the worker, negative errno otherwise.
  */
 int modem_manager_send_at(const char *command, at_client_rx_cb_t callback,
                           void *user_data);

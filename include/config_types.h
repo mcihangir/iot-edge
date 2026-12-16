@@ -34,11 +34,21 @@ struct network_interface_config {
     int32_t priority; /**< 1..255, lower values take precedence. */
 };
 
+/** @brief Cellular policy and stored packet data profile. */
+struct cellular_config {
+    bool enabled;
+    int32_t priority;
+    char apn[101];
+    char username[64];
+    char password[64];
+    char authentication[5]; /**< none, pap or chap. */
+};
+
 /** @brief Network selection policy, independent of live link state. */
 struct network_config {
     struct network_interface_config ethernet;
     struct network_interface_config wifi;
-    struct network_interface_config cellular;
+    struct cellular_config cellular;
 };
 
 /**

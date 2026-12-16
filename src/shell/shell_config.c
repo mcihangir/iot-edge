@@ -8,6 +8,7 @@
  */
 
 #include <errno.h>
+#include <string.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/shell/shell.h>
 #include "config_manager.h"
@@ -77,6 +78,11 @@ static int cmd_config_show(const struct shell *shell,
     shell_print(shell, "  Wi-Fi: enabled=%s priority=%d", network.wifi.enabled ? "true" : "false", (int)network.wifi.priority);
     shell_print(shell, "  Cellular: enabled=%s priority=%d", network.cellular.enabled ? "true" : "false", (int)network.cellular.priority);
 
+    shell_print(shell, "    APN: %s", network.cellular.apn);
+    shell_print(shell, "    Username: %s", network.cellular.username);
+    shell_print(shell, "    Password: %s", network.cellular.password[0] ? "set" : "empty");
+    shell_print(shell, "    Authentication: %s", network.cellular.authentication);
+
     shell_print(shell, "\nTelemetry:");
     shell_print(shell, "  Enabled: %s", telemetry.enabled ? "true" : "false");
     shell_print(shell, "  GNSS Interval: %d ms", (int)telemetry.gnss_interval_ms);
@@ -119,7 +125,7 @@ static int cmd_config_show(const struct shell *shell,
  */
 static int cmd_config_get(const struct shell *shell, size_t argc, char **argv)
 {
-    char value[256];
+    char value[512];
     int ret;
 
     if (argc == 2) {
@@ -167,14 +173,18 @@ static int cmd_config_set(const struct shell *shell, size_t argc, char **argv)
         return ret;
     }
 
-    shell_print(shell, "%s.%s updated: %s", argv[1], argv[2], argv[3]);
+    if (strcmp(argv[1], "network") == 0 && strcmp(argv[2], "cellular.password") == 0) {
+        shell_print(shell, "network.cellular.password updated");
+    } else {
+        shell_print(shell, "%s.%s updated: %s", argv[1], argv[2], argv[3]);
+    }
     return 0;
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(config_subcommands,
     SHELL_CMD_ARG(show, NULL, "Display runtime configuration", cmd_config_show, 1, 0),
     SHELL_CMD_ARG(get, NULL, "Read runtime configuration: <service> [field] (e.g. network ethernet.priority)", cmd_config_get, 2, 1),
-    SHELL_CMD_ARG(set, NULL, "Modify runtime configuration: <service> <field> <value> (e.g. network wifi.enabled true)", cmd_config_set, 4, 0),
+    SHELL_CMD_ARG(set, NULL, "Modify runtime configuration: <service> <field> <value> (e.g. network cellular.authentication pap)", cmd_config_set, 4, 0),
     SHELL_SUBCMD_SET_END
 );
 

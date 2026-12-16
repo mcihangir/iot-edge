@@ -11,7 +11,11 @@
         },
         "cellular": {
             "enabled": true,
-            "priority": 3
+            "priority": 3,
+            "apn": "internet",
+            "username": "",
+            "password": "",
+            "authentication": "none"
         }
     },
     "telemetry": {
@@ -42,7 +46,7 @@
     },
     "mqtt_client": {
         "enabled": true,
-        "host": "broker.emqx.io",
+        "host": "broker.hivemq.com",
         "port": 1883,
         "client_id": "iot-edge-h563zi-test-8f31",
         "publish_topic": "iot-edge/h563zi-test-8f31/telemetry",

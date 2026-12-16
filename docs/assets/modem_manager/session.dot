@@ -1,0 +1,43 @@
+digraph flow {
+graph [bgcolor="white",pad=0.24,nodesep=0.32,ranksep=0.32,splines=polyline]
+node [shape=box,style="filled,rounded",fontname="DejaVu Sans",fontsize=13,margin="0.20,0.12",color="#95b7ce",fillcolor="#eef6fc",fontcolor="#143550"]
+edge [color="#57758e",fontname="DejaVu Sans",fontsize=11,fontcolor="#27485e",arrowsize=0.68]
+A [label="USB connected · Open AT pipe" fillcolor="#123754",fontcolor="white",color="#123754"]
+B [label="AT → ATE0 → AT+CMEE=1" ]
+C [label="Cellular enabled?" shape=hexagon,fillcolor="#e5ecff",color="#869edd"]
+D [label="Stop active ECM · DISABLED" fillcolor="#fff2d9",color="#d7a04c"]
+E [label="AT+CPIN? · READY?" shape=hexagon,fillcolor="#e5ecff",color="#869edd"]
+F [label="SIM_WAIT · SIM_ABSENT · SIM_LOCKED" fillcolor="#fff2d9",color="#d7a04c"]
+G [label="CEREG or CGREG status 1 or 5?" shape=hexagon,fillcolor="#e5ecff",color="#869edd"]
+H [label="REGISTERING · Retry in 5 s" fillcolor="#fff2d9",color="#d7a04c"]
+I [label="Read CID 1, authentication and ECM" ]
+J [label="Profile matches?" shape=hexagon,fillcolor="#e5ecff",color="#869edd"]
+K [label="Stop conflicting ECM session\nUpdate CID 1 and verify" ]
+L [label="Matching ECM still active?" shape=hexagon,fillcolor="#e5ecff",color="#869edd"]
+M [label="DATA_READY → STARTING\nAT#ECM=1,0" ]
+N [label="AT#ECM? returns 0,1?" shape=hexagon,fillcolor="#e5ecff",color="#869edd"]
+O [label="RETRY · Back off" fillcolor="#fff2d9",color="#d7a04c"]
+P [label="ECM_ACTIVE" fillcolor="#d9f4ea",color="#49a890"]
+Q [label="Network Manager checks carrier" fillcolor="#123754",fontcolor="white",color="#123754"]
+A -> B
+B -> C
+C -> D [label="No"]
+C -> E [label="Yes"]
+E -> F [label="No"]
+F -> E [label="Recheck"]
+E -> G [label="Yes"]
+G -> H [label="No"]
+H -> E [label="Retry"]
+G -> I [label="Yes"]
+I -> J
+J -> K [label="No"]
+J -> L [label="Yes"]
+K -> E [label="Recheck SIM and registration"]
+L -> P [label="Yes"]
+L -> M [label="No"]
+M -> N
+N -> P [label="Yes"]
+N -> O [label="No"]
+O -> E [label="Retry"]
+P -> Q
+}
