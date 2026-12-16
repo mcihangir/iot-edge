@@ -1,0 +1,39 @@
+flowchart TD
+    A["USB connected · Open AT pipe"]
+    B["AT → ATE0 → AT+CMEE=1"]
+    C{"Cellular enabled?"}
+    D["Stop active ECM · DISABLED"]
+    E{"AT+CPIN? · READY?"}
+    F["SIM_WAIT · SIM_ABSENT · SIM_LOCKED"]
+    G{"CEREG or CGREG status 1 or 5?"}
+    H["REGISTERING · Retry in 5 s"]
+    I["Read CID 1, authentication and ECM"]
+    J{"Profile matches?"}
+    K["Stop conflicting ECM session · Update CID 1 and verify"]
+    L{"Matching ECM still active?"}
+    M["DATA_READY → STARTING · AT#ECM=1,0"]
+    N{"AT#ECM? returns 0,1?"}
+    O["RETRY · Back off"]
+    P["ECM_ACTIVE"]
+    Q["Network Manager checks carrier"]
+    A --> B
+    B --> C
+    C -->|No| D
+    C -->|Yes| E
+    E -->|No| F
+    F -->|Recheck| E
+    E -->|Yes| G
+    G -->|No| H
+    H -->|Retry| E
+    G -->|Yes| I
+    I --> J
+    J -->|No| K
+    J -->|Yes| L
+    K -->|Recheck SIM and registration| E
+    L -->|Yes| P
+    L -->|No| M
+    M --> N
+    N -->|Yes| P
+    N -->|No| O
+    O -->|Retry| E
+    P --> Q

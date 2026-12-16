@@ -1,8 +1,12 @@
 # IoT-Edge Documentation
 
-**Baseline:** 2026-12-07 · STM32 NUCLEO-H563ZI · Zephyr v4.3.0
+**16 December 2026 · NUCLEO-H563ZI · Zephyr v4.5.0 plus local USB changes · Telit LE910C4-WWX**
 
-Start with the system architecture; use the numbered chapters for subsystem details. The persistent TCP Client is implemented in source. Shared data model refactoring is complete at source level; pristine target build and MCU regression tests are the next acceptance gate. Command Manager is deferred; Settings/NVS persistence passed host tests, target build, Shell save and reset/restore; power-cycle and Web checks remain pending. Factory reset is deferred. Service State Reporting is the next development topic.
+Start with the [release handoff](HANDOFF.md). See the [dependency kit](../patches/README.md) for new workspaces.
+
+Chapters 12–15 record the USB bring-up and earlier DNS investigation. Chapters 16–18 describe the current modem, route policy, DNS source and acceptance tests. The handoff distinguishes earlier board logs from the current host regression suite.
+
+Older subsystem chapters and images retain historical examples from the 4.3 migration. Use the current source and generated build configuration for exact values.
 
 | Chapter | Topic |
 |---|---|
@@ -18,24 +22,20 @@ Start with the system architecture; use the numbered chapters for subsystem deta
 | [09](09_tcp_client.md) | Persistent TCP client lifecycle and Zbus transport |
 | [10](10_web_interface.md) | Dashboard, configuration pages and UI behavior |
 | [11](11_persistent_configuration.md) | Persistent configuration, Settings/NVS, boot and save policy |
+| [12](12_usb_host.md) | STM32 controller, HAL, interrupt guards and dependency history |
+| [13](13_cellular_modem_integration.md) | Telit USB composition, AT and Ethernet data paths |
+| [14](14_network_config.md) | Stored priority and enable flags |
+| [15](15_usb_validation.md) | Fault evidence, run-by-run validation, DNS and acceptance checks |
+| [16](16_modem_manager.md) | Modem Manager, SIM, registration, AT transactions and ECM activation |
+| [17](17_network_manager.md) | Network Manager, DHCP, DNS, route selection and client lifetime |
+| [18](18_automatic_ecm.md) | Automatic ECM, route changes and test plan |
 
-## Source baseline and evidence
+## Parallel application checks
 
-The previous documentation revision used `iot-edge(4).zip` and the shared-data refactoring packages (steps 1–7, including the final caller-owned GNSS `type` change). It supersedes the earlier 5 December documentation baseline. Host GNSS, telemetry and HTTP regression executables were rerun successfully; Zephyr/JSON interfaces are mocked where required. The earlier shared-data revision was not independently built on target by the documentation author. On 7 December the user successfully built and ran the persistence firmware on STM32 and supplied reset/save/restore logs (see chapter 11). These logs do not establish a full regression of the earlier refactoring. The generated build `.config` is not supplied.
-
-The shared application declarations now reside in `include/data_types.h`. Configuration and IPC declarations remain separate. The native descriptor arrays and public schemas remain in `src/json_schema.c`; codec signatures and JSON keys are unchanged. See [08](08_json_schema.md) for the data ownership contract and [06](06_telemetry_manager.md) for the revised producer example.
-
-## Refactoring acceptance checklist
-
-- [ ] Independently confirm a pristine build on `nucleo_h563zi` (successful persistence target build reported).
-- [ ] HTTP status, GNSS and system info return valid JSON.
-- [ ] All four telemetry types arrive over TCP and MQTT with unchanged keys and units.
-- [ ] Runtime configuration GET/PUT and shell commands still work.
-- [ ] Confirm the GNSS getter preserves caller-owned `type` and no old duplicate model is referenced.
-- [ ] Record measured stack/RAM usage if optimization is required.
+Preserve the existing configuration, telemetry and HTTP regression coverage. Check NVS restore, HTTP JSON and web changes, TCP and MQTT telemetry receipt, GNSS type ownership, stack headroom and application resource usage after introducing network selection. Factory reset and Service State Reporting remain separate tasks.
 
 ## Assets
 
 Existing illustrations are preserved, grouped under `assets/architecture/`, `networking/`, `logging/`, `configuration_manager/`, `shell_interface/`, `http_server/`, `telemetry_manager/` `mqtt_service/` `tcp_client/` and `persistent_configuration/`. Architecture and older configuration illustrations may show historical design assumptions. Current API descriptions and Mermaid diagrams take precedence over those older illustrations. See [asset index](assets/README.md) for provenance.
 
-The original numbered Markdown filenames (including `01_network_managment.md`) remain unchanged to avoid breaking existing references. The persistence revision uses `iot-edge(5).zip` and updates the configuration manager and build settings. Web sources and JSON descriptors are unchanged. See chapter 11 for current host and target test scope, including the later storage logging update supplied in chat.
+The current manager diagrams are embedded as SVG. Mermaid and Graphviz sources accompany each diagram.

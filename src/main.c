@@ -36,6 +36,10 @@
 #include "mqtt_client.h"
 #endif
 
+#if defined(CONFIG_APP_MODEM_MANAGER)
+#include "modem_manager.h"
+#endif
+
 LOG_MODULE_REGISTER(main, CONFIG_APP_LOG_LEVEL);
 
 /**
@@ -88,6 +92,13 @@ int main(void)
 
  #if defined(CONFIG_APP_MQTT_CLIENT)
     mqtt_service_init();
+#endif
+
+#if defined(CONFIG_APP_MODEM_MANAGER)
+    ret = modem_manager_init();
+    if (ret < 0) {
+        LOG_ERR("Modem Manager initialization failed: %d", ret);
+    }
 #endif
 
     LOG_INF("Application initialization completed");

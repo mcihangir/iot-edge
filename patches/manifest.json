@@ -1,0 +1,140 @@
+{
+  "schema": 2,
+  "zephyr_base": "41d10b59730",
+  "hal_base": "c9550199186236d610092f4005f8c9bae2a6bfcf",
+  "provenance": "03-05 reconstructed from supplied source. Run export_patches.ps1 on original workspace for exact Git history and tree checks.",
+  "patches": [
+    {
+      "file": "01_stm32_usb_host.patch",
+      "repository": "zephyr",
+      "sha256": "5ef8d7c3b4be911e14ba8f5ccc95a519f8d51373f0d30bd677b50938ff34b88c"
+    },
+    {
+      "file": "02_usb_vendor_serial.patch",
+      "repository": "zephyr",
+      "sha256": "01c83c02ebc36172fcfd0b8ac78f92dbac4a30754cf86b9e3bbba2e563efa931"
+    },
+    {
+      "file": "03_usb_string_descriptor.patch",
+      "repository": "zephyr",
+      "sha256": "1b2e84796cece5d30919f4af1699754a3772d5b9347ca73814459d805dba2a41"
+    },
+    {
+      "file": "04_usb_cdc_notifications.patch",
+      "repository": "zephyr",
+      "sha256": "746d0ddab1b1de7fb24daf580dddb1ab8fa6290104f69ef98a581e6aeac90fc5"
+    },
+    {
+      "file": "05_usb_cdc_ecm.patch",
+      "repository": "zephyr",
+      "sha256": "ee56498f076bbe68ed3786cdac2bc6ebaaa1c981d002eee3a11f818f770941d1"
+    },
+    {
+      "file": "06_telit_ecm_compatibility.patch",
+      "repository": "zephyr",
+      "sha256": "f8c460eaaf614724ffee8636c296a3d0f14d9b7e3547a155f5202daa14110083"
+    },
+    {
+      "file": "07_usb_ecm_lifecycle_fix.patch",
+      "repository": "zephyr",
+      "sha256": "c934bd1062ecd478c88bbc0fde821a1d7164f770d813e94e8b9b27b82418b79b"
+    },
+    {
+      "file": "08_stm32_hal_data_pid_fix.patch",
+      "repository": "hal_stm32",
+      "sha256": "52fe402e845fded4afc2a02c978db993bcbf41e7c70a5182c952dcb5f6395ff5"
+    },
+    {
+      "file": "09_vendor_serial_lifecycle.patch",
+      "repository": "zephyr",
+      "sha256": "24a2063ebcf6dc6ca804455f2bfdb207f634421b9e878a9755e7e562a0351c61"
+    },
+    {
+      "file": "10_modem_uart_async_close.patch",
+      "repository": "zephyr",
+      "sha256": "ff4fff7b76f9450a845f50e683771302f0e296c420b70b6f5be1c67be02e19e0"
+    },
+    {
+      "file": "11_ecm_session_ownership.patch",
+      "repository": "zephyr",
+      "sha256": "e713a2790526eba57f83ec92d43c63456c3ca2c84d6a9127f29b51426600fb9d"
+    },
+    {
+      "file": "12_stm32_hal_channel_guard.patch",
+      "repository": "hal_stm32",
+      "sha256": "91860eb240a904f51a0a746820e8ab18b03d6f6aae67b0ad3e8c6411e179a626"
+    },
+    {
+      "file": "13_stm32_uhc_hotplug.patch",
+      "repository": "zephyr",
+      "sha256": "989919a3012828566033402c12ffe7dae18711b9cfc3273fba392ff54cf3a9dd"
+    },
+    {
+      "file": "14_ecm_disconnect_cleanup.patch",
+      "repository": "zephyr",
+      "sha256": "5ec9e63bdf9176859d8b802bd1ecf0b6f26c7f41c74c4bb133f534e75a6b5293"
+    }
+  ],
+  "targets": [
+    {
+      "repository": "zephyr",
+      "path": "subsys/usb/host/class/usbh_vendor_serial.c",
+      "blob": "ccd10add2784ab3dcd53266e30ea8b3cc4e7bd11"
+    },
+    {
+      "repository": "zephyr",
+      "path": "subsys/modem/backends/modem_backend_uart_async.c",
+      "blob": "fdd520f4ce239eec1bf6874fce418af75f87e489"
+    },
+    {
+      "repository": "zephyr",
+      "path": "subsys/usb/host/class/usbh_cdc_ecm.c",
+      "blob": "158163bb9f6a7d903789fd2f27c0f8c23fe4cc3b"
+    },
+    {
+      "repository": "hal_stm32",
+      "path": "stm32cube/stm32h5xx/drivers/src/stm32h5xx_hal_hcd.c",
+      "blob": "185a54a2878cc4e70fb3719fa954f02024aa283e"
+    },
+    {
+      "repository": "zephyr",
+      "path": "drivers/usb/uhc/uhc_stm32.c",
+      "blob": "8200fed3af412dcf810a35723557166c59859f15"
+    },
+    {
+      "repository": "zephyr",
+      "path": "subsys/usb/host/CMakeLists.txt",
+      "blob": "a4638eb8d37eaec14273b6c08545bfc8050bf535"
+    },
+    {
+      "repository": "zephyr",
+      "path": "subsys/usb/host/class/Kconfig",
+      "blob": "bbf1612b8de58090b2e5ee8ce548043e48232e7a"
+    },
+    {
+      "repository": "zephyr",
+      "path": "subsys/usb/host/class/Kconfig.cdc_ecm",
+      "blob": "0ecf0307a1ab4da07ab4f4d886213f286a2fe9dc"
+    },
+    {
+      "repository": "zephyr",
+      "path": "subsys/usb/host/class/Kconfig.vendor_serial",
+      "blob": "dc8ad0cb7c861e5e7d1c270adce6b0593a088783"
+    },
+    {
+      "repository": "zephyr",
+      "path": "subsys/usb/host/usbh_ch9.c",
+      "blob": "a8602b2d97eedbb7fd1150d91225e522bdd44472"
+    },
+    {
+      "repository": "zephyr",
+      "path": "subsys/usb/host/usbh_ch9.h",
+      "blob": "b892a75b3a5d022b54e00f7843cdbed7e76e461c"
+    },
+    {
+      "repository": "zephyr",
+      "path": "include/zephyr/usb/class/usb_cdc.h",
+      "blob": "59ccb81cb5168943a0a535f754ef8412b68340dd"
+    }
+  ]
+}

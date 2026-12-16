@@ -1,0 +1,10 @@
+﻿7575a57773b usb: host: class: cdc_ecm: Add CDC-ECM host class driver implementation
+11a85577446 include: zephyr: usb: class: cdc: add notification related structure
+978a90ef13a usb: host: ch9: Add string descriptor related request helper function
+fc5c4f7767c feat: integrate STM32 USB Host and Vendor Serial support
+41d10b59730 release: Zephyr 4.5.0
+b394b4c1fff doc: releases: remove v4.3 from the list of supported releases
+6cf50af7e70 doc: releases: add v4.5.0 to the list of supported releases
+cec670f3bb8 doc: releases: 4.5: finalize v4.5.0 release notes and migration guide
+5c71a733110 doc: crypto/random: Complete and fix Kconfig docs
+f15c1d22da0 MAINTAINERS: add the TriCore developer guide

@@ -1,5 +1,8 @@
 # 08 — Central JSON Schema
 
+Ethernet and Wi-Fi share a two-field descriptor. Cellular has a dedicated descriptor for enabled, priority, apn, username, password and authentication. See [network configuration](14_network_config.md).
+
+
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
 **Updated:** 2026-12-06  
 **Status:** Shared data models and codec refactored; native target build and wire-format regression tests remain open.
@@ -107,6 +110,7 @@ Result: `{"type":"sensors","temperature_mc":33813}`.
 | `schema_system` | Periodic uptime/version/network/TCP state |
 | `schema_system_info` | Relatively static hardware/firmware information |
 | `schema_status` | Dashboard snapshot with nested service strings |
+| `schema_config_network` | Nested Ethernet, Wi-Fi and cellular policy |
 | `schema_config_telemetry` | Reporting settings |
 | `schema_config_tcp_client` / `schema_config_tcp_server` | TCP configuration |
 | `schema_config_mqtt_client` | MQTT configuration |
@@ -114,7 +118,7 @@ Result: `{"type":"sensors","temperature_mc":33813}`.
 | `schema_config_http_client` / `schema_config_ftp_client` | Future transport settings |
 | `schema_config_app` | Root default configuration and version |
 
-The refactored source retains fourteen public schema objects. The root describes version plus seven groups. The nested `services_status` descriptor includes UDP and the other existing named service keys. The C type renaming does not rename JSON keys. An absent or unknown service state is not an inferred disabled state in the UI.
+The refactored source retains fifteen public schema objects. The root describes version plus eight groups. The nested `services_status` descriptor includes UDP and the other existing named service keys. The C type renaming does not rename JSON keys. An absent or unknown service state is not an inferred disabled state in the UI.
 
 ## 6. Adding a new data model
 

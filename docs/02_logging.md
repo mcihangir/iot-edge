@@ -1,6 +1,6 @@
 # 02 — Logging Management
 
-**Project:** IoT-Edge | **Platform:** STM32 NUCLEO-H563ZI | **RTOS:** Zephyr 4.3.0
+**Project:** IoT-Edge | **Platform:** STM32 NUCLEO-H563ZI | **RTOS:** Zephyr 4.5.0
 
 ## 1. Purpose
 
@@ -164,11 +164,11 @@ LOG_DBG("Test DEBUG message");
 - GPIO, PWM and UART service initialization messages appeared.
 - ERROR-only filtering and removal of the periodic LED log remain to be confirmed; physical PWM/button operation is not established by initialization logs alone.
 
-## 10. Latest integration notes and future improvements
+## 10. USB and network logging profile
 
-The 5 December boot log includes `Configuration initialized`, DHCP READY, MQTT connect/SUBACK and periodic telemetry publication alongside HTTP requests. These logs distinguish local telemetry publication from actual broker delivery. The archived `prj.conf` uses a 4096-byte log buffer and application level 4; measure drops and UART bandwidth under load.
+The 14 December application uses deferred logging, the shell backend, a 4096-byte log buffer, application level 3 and global fallback level 2. Keep USB host, ECM, DHCP and resolver INFO messages. The normal profile removes explicit DBG overrides for the DNS resolver, DNS socket dispatcher, Ethernet L2, IPv4, UDP, connection matching and ECM.
 
-Consider runtime module/backend filtering, shell-based configuration, rate-limited diagnostics and remote log management. Runtime verbosity increases require the corresponding messages to be compiled in and runtime filtering to be enabled. Remote logging must account for bandwidth, security and network availability.
+The earlier cable test contained 77 dropped messages. The reduced profile capture contained no dropped-message marker. This is a per-run observation. Preserve transfer errors and timestamps. If diagnosis requires per-packet tracing, bound it to a single session and retain the normal build for timing comparison. See [USB test record](15_usb_validation.md).
 
 ## 11. References
 

@@ -1,0 +1,21 @@
+digraph flow {
+graph [bgcolor="white",pad=0.24,nodesep=0.32,ranksep=0.32,splines=polyline]
+node [shape=box,style="filled,rounded",fontname="DejaVu Sans",fontsize=13,margin="0.20,0.12",color="#95b7ce",fillcolor="#eef6fc",fontcolor="#143550"]
+edge [color="#57758e",fontname="DejaVu Sans",fontsize=11,fontcolor="#27485e",arrowsize=0.68]
+A [label="Current connection · Generation N" fillcolor="#123754",fontcolor="white",color="#123754"]
+B [label="Selected path lost or replaced?" shape=hexagon,fillcolor="#e5ecff",color="#869edd"]
+C [label="Keep generation N\nSame lease or unrelated event" fillcolor="#d9f4ea",color="#49a890"]
+D [label="Clear READY · Increment generation\nWake both clients" fillcolor="#fff2d9",color="#d7a04c"]
+E [label="Refresh route and DNS\nPublish READY when IPv4 is usable" ]
+F [label="MQTT · Reject stale broker results\nAbort old client and resolve again" ]
+G [label="TCP · Reject stale connect or I/O\nClose old socket and reconnect" ]
+H [label="New sessions · Generation N + 1" fillcolor="#d9f4ea",color="#49a890"]
+A -> B
+B -> C [label="No"]
+B -> D [label="Yes"]
+D -> E
+E -> F
+E -> G
+F -> H
+G -> H
+}

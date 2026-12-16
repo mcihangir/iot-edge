@@ -57,6 +57,9 @@ extern const struct json_schema schema_status;
  * Configuration JSON Schemas
  * ============================================================ */
 
+/** @brief Network selection policy JSON schema. */
+extern const struct json_schema schema_config_network;
+
 /** @brief Telemetry configuration JSON schema. */
 extern const struct json_schema schema_config_telemetry;
 

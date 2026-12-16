@@ -111,7 +111,26 @@ target_sources(app PRIVATE
 # Connectivity
 # ============================================================
 
-# Future Ethernet, Wi-Fi and Cellular connectivity modules.
+if(CONFIG_APP_MODEM_MANAGER)
+
+    target_sources(app PRIVATE
+        src/connectivity/cellular/modem_manager.c
+        src/connectivity/cellular/at_client.c
+    )
+
+    target_sources_ifdef(CONFIG_SHELL
+        app PRIVATE
+        src/shell/shell_modem.c
+    )
+
+    # Redirect direct AT commands through the shell alias wrapper.
+    if(CONFIG_SHELL AND CONFIG_SHELL_ALIASES)
+        zephyr_ld_options(-Wl,--wrap=z_shell_expand_alias)
+    endif()
+
+endif()
+
+# Future Wi-Fi and Bluetooth connectivity modules.
 
 # ============================================================
 # Network Management
@@ -198,8 +217,6 @@ target_sources_ifdef(CONFIG_APP_MQTT_CLIENT
     app PRIVATE
     src/services/mqtt/mqtt_client.c
 )
-
-# Future MQTT client support.
 
 # ============================================================
 # Services - FTP

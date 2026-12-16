@@ -1,0 +1,69 @@
+diff --git a/stm32cube/stm32h5xx/drivers/src/stm32h5xx_hal_hcd.c b/stm32cube/stm32h5xx/drivers/src/stm32h5xx_hal_hcd.c
+index 61cb146291f5c052c068377042f9b6a1d68a7fbc..185a54a2878cc4e70fb3719fa954f02024aa283e 100644
+--- a/stm32cube/stm32h5xx/drivers/src/stm32h5xx_hal_hcd.c
++++ b/stm32cube/stm32h5xx/drivers/src/stm32h5xx_hal_hcd.c
+@@ -3836,6 +3836,18 @@ static void HCD_HC_IN_IRQHandler(HCD_HandleTypeDef *hhcd, uint8_t chnum)
+   uint8_t phy_chnum = chnum;
+   uint8_t ch_num = HAL_HCD_GetLogical_Channel(hhcd, phy_chnum, 1U);
+ 
++  /* A pending transaction can survive removal of its logical mapping.
++   * Never mask the 0xFF sentinel into hc[15]. Acknowledge only this
++   * direction, including its error flag, without a class callback.
++   */
++  if (ch_num == HCD_LOGICAL_CH_NOT_OPENED)
++  {
++    HCD_SET_CH_RX_STATUS(hhcd->Instance, phy_chnum, USB_CH_RX_DIS);
++    HCD_CLEAR_RX_CH_ERR(hhcd->Instance, phy_chnum);
++    return;
++  }
++
++
+   /* Take a Flag snapshot from the CHEP register, due to STRX bits are used for both control and status */
+   uint32_t ch_reg =  HCD_GET_CHANNEL(hhcd->Instance, phy_chnum);
+ 
+@@ -3855,6 +3867,26 @@ static void HCD_HC_IN_IRQHandler(HCD_HandleTypeDef *hhcd, uint8_t chnum)
+         /* Get Control Data OUT Packet */
+         received_bytes = (uint16_t)HCD_GET_CH_RX_CNT(hhcd->Instance, phy_chnum);
+ 
++        /* A zero-length status packet is valid with no data buffer.
++         * Reject a non-empty packet with no writable destination or
++         * insufficient remaining capacity before touching system RAM.
++         */
++        if ((received_bytes != 0U) &&
++            ((hhcd->hc[ch_num].xfer_buff == NULL) ||
++             (received_bytes > hhcd->hc[ch_num].xfer_len)))
++        {
++          HCD_SET_CH_RX_STATUS(hhcd->Instance, phy_chnum, USB_CH_RX_DIS);
++          HCD_CLEAR_RX_CH_CTR(hhcd->Instance, phy_chnum);
++          hhcd->hc[ch_num].state = HC_XACTERR;
++          hhcd->hc[ch_num].urb_state = URB_ERROR;
++#if (USE_HAL_HCD_REGISTER_CALLBACKS == 1U)
++          hhcd->HC_NotifyURBChangeCallback(hhcd, ch_num, URB_ERROR);
++#else
++          HAL_HCD_HC_NotifyURBChange_Callback(hhcd, ch_num, URB_ERROR);
++#endif /* USE_HAL_HCD_REGISTER_CALLBACKS */
++          return;
++        }
++
+         /* Read the byte from PMA to user Buffer(System Memory) */
+         USB_ReadPMA(hhcd->Instance, hhcd->hc[ch_num & 0xFU].xfer_buff,
+                     hhcd->hc[ch_num & 0xFU].pmaadress, (uint16_t)received_bytes);
+@@ -3989,6 +4021,18 @@ static void HCD_HC_OUT_IRQHandler(HCD_HandleTypeDef *hhcd, uint8_t chnum)
+   /* Get Virtual Channel number */
+   uint8_t ch_num = HAL_HCD_GetLogical_Channel(hhcd, phy_chnum, 0U);
+ 
++  /* A pending transaction can survive removal of its logical mapping.
++   * Never mask the 0xFF sentinel into hc[15]. Acknowledge only this
++   * direction, including its error flag, without a class callback.
++   */
++  if (ch_num == HCD_LOGICAL_CH_NOT_OPENED)
++  {
++    HCD_SET_CH_TX_STATUS(hhcd->Instance, phy_chnum, USB_CH_TX_DIS);
++    HCD_CLEAR_TX_CH_ERR(hhcd->Instance, phy_chnum);
++    return;
++  }
++
++
+   /* Take a Flag snapshot from the CHEP register, due to STRX bits are used for both control &status */
+   uint32_t ch_reg =  *(__IO uint32_t *)(&(hhcd->Instance->CHEP0R) + phy_chnum);
+ 

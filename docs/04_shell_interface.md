@@ -1,6 +1,9 @@
 # 04 — Shell Interface
 
-**Project:** IoT-Edge · Zephyr v4.3.0  
+Use `config get network cellular.apn`, `config get network`, `config get network wifi.enabled` and `config set network wifi.enabled true`. See [network policy](14_network_config.md). Older command listings below show earlier versions.
+
+
+**Project:** IoT-Edge · Zephyr v4.5.0 (includes earlier v4.3.0 examples)  
 **Status:** Completed baseline; SHOW, generic GET and SET hardware tested.
 
 ## 1. Purpose
@@ -181,14 +184,19 @@ Not every GET field was individually exercised; all three supported types and bo
 
 Handlers execute in the existing shell thread. Local snapshots consume stack; no new application shell thread is required. A build before GET was added reported 245684 bytes Flash and 71712 bytes RAM; this is total firmware usage, not isolated shell overhead. Final GET footprint, stack high-water usage and shell-disabled build remain unmeasured.
 
-Runtime changes are volatile. The default JSON is loaded at boot. No automatic live service reconfiguration is implemented. A getter/setter pair is not an atomic read-modify-write transaction; coordinate writers when introducing HTTP alongside shell. SHOW obtains two separate service snapshots, not one atomic global snapshot.
+Runtime changes persist when CONFIG_APP_CONFIG_PERSISTENT is enabled. The default JSON is loaded at boot. No automatic live service reconfiguration is implemented. A getter/setter pair is not an atomic read-modify-write transaction; coordinate writers when introducing HTTP alongside shell. SHOW obtains separate service snapshots, not one atomic global snapshot.
 
 ## 9. Next steps
 
-Verify generic get/set for all seven groups on target, expand `config show` if necessary, and confirm validation errors preserve previous values. Persistence and reset commands are not implemented. See [Configuration Manager](03_configuration_manager.md).
+Verify generic get/set for all eight groups on target, expand `config show` if necessary, and confirm validation errors preserve previous values. Saving is automatic when enabled. No factory reset command is provided. See [Configuration Manager](03_configuration_manager.md).
 
 ## References
 
 - [Zephyr Shell documentation](https://docs.zephyrproject.org/latest/services/shell/index.html)
 - [Zephyr v4.3.0 shell header](https://github.com/zephyrproject-rtos/zephyr/blob/v4.3.0/include/zephyr/shell/shell.h)
 - [Configuration Manager](03_configuration_manager.md)
+
+
+## USB modem console
+
+With the shell alias wrapper enabled, use uppercase `AT` or `modem AT`. A pipe can open before a booting modem answers. `usbh device list` reports enumerated devices. `usbh disable` and `usbh enable` affect every device on the host controller and interrupt sockets on ECM. Reserve these commands for controlled diagnostics. See [manual AT and interface selection](13_cellular_modem_integration.md).

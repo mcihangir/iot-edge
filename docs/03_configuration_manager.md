@@ -1,5 +1,8 @@
 # 03 — Configuration Manager
 
+**Network policy** is the eighth service. See [configuration and tests](14_network_config.md). The default file is authoritative. Historical examples below predate this service.
+
+
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
 **Updated:** 2026-12-07  
 **Status:** Seven configuration groups and generic HTTP endpoints added; latest build reported working. Per-service Settings/NVS persistence implemented; target build, Shell save and reset/restore passed; power-cycle and Web tests pending.
@@ -56,7 +59,7 @@ The last complete archive contains the following four-group defaults (historical
     },
     "mqtt_client": {
         "enabled": true,
-        "host": "test.mosquitto.org",
+        "host": "broker.hivemq.com",
         "port": 1883,
         "client_id": "iot-edge-h563zi-test-8f31",
         "publish_topic": "iot-edge/h563zi-test-8f31/telemetry",
@@ -67,10 +70,11 @@ The last complete archive contains the following four-group defaults (historical
 }
 ```
 
-The subsequent manager and schema patches add `udp`, `http_client`, and `ftp_client`. Their final default values and final `config_types.h` are not included in those patches; consult the local checkout for exact defaults and string capacities. The current root requires all seven nested objects and `version: 1`.
+The subsequent manager and schema patches add `udp`, `http_client`, and `ftp_client`. Their final default values and final `config_types.h` are not included in those patches; consult the local checkout for exact defaults and string capacities. The current root requires all eight nested objects and `version: 1`.
 
 | Service name | Configuration fields |
 |---|---|
+| `network` | interface priorities, enable flags and cellular data profile |
 | `telemetry` | enabled, gnss_interval_ms, sensors_interval_ms, io_interval_ms, system_interval_ms |
 | `tcp_client` | enabled, host, port, connect_timeout_ms, reconnect_interval_ms |
 | `tcp_server` | enabled, bind_address, port, max_clients |
@@ -79,7 +83,7 @@ The subsequent manager and schema patches add `udp`, `http_client`, and `ftp_cli
 | `http_client` | enabled, url, timeout_ms |
 | `ftp_client` | enabled, host, port, username, passive_mode, connect_timeout_ms |
 
-Fixed arrays own configuration strings. `config_id` and `app_config` must contain matching entries for all seven services. The FTP schema deliberately describes connection parameters, not transfer operations. HTTP URL validation does not establish HTTPS implementation. TCP Client and MQTT Client are implemented; the TCP Server, UDP, HTTP Client and FTP Client schemas are configuration contracts.
+Fixed arrays own configuration strings. `config_id` and `app_config` must contain matching entries for all eight services. The FTP schema deliberately describes connection parameters, not transfer operations. HTTP URL validation does not establish HTTPS implementation. TCP Client and MQTT Client are implemented; the TCP Server, UDP, HTTP Client and FTP Client schemas are configuration contracts.
 
 ## 4. Build-time embedding and initialization
 
@@ -103,7 +107,7 @@ K_MUTEX_DEFINE(config_mutex);
 
 `config_init()` copies the embedded JSON into a temporary writable array, clears the runtime structure, parses it, checks the root presence mask and version, and validates each service. `main()` calls initialization before starting dependent services and stops initialization on failure. After successful default validation, `config_init()` overlays available valid persistent service JSON using the same schema and validation. See [11 — Persistent Configuration](11_persistent_configuration.md). There is no readiness-event wait.
 
-The updated root mask is `BIT64_MASK(schema_config_app.field_count)` (eight fields, `0xFF`). It checks top-level presence, not every nested field. Negative parser results are errors. The previous key `config_version` must not be used with the current `version` descriptor. Nested required-field presence is not fully enforced.
+The updated root mask is `BIT64_MASK(schema_config_app.field_count)` (nine fields, `0x1FF`). It checks top-level presence, not every nested field. Negative parser results are errors. The previous key `config_version` must not be used with the current `version` descriptor. Nested required-field presence is not fully enforced.
 
 ## 5. Native descriptor schema
 
@@ -167,7 +171,7 @@ Field setter checks string capacity, integer conversion and boolean syntax (`tru
 
 `K_EVENT_DEFINE(config_event)` provides one bit per service (`BIT(id)`, maximum 32 IDs). A successful changed commit posts the bit after unlocking. Unchanged or rejected updates do not intentionally post. `config_wait_changed()` uses `k_event_wait_safe()` to consume the bit. Notifications can coalesce; consumers must read the latest snapshot. This is not a queued broadcast to multiple independent consumers of the same bit.
 
-Telemetry waits on its event between deadlines. MQTT waits on its event when disabled or during reconnect delay; it does not apply changed settings inside an active session yet. TCP checks its configuration event during connection and active operation, and waits on it when disabled or retrying.
+Telemetry waits on its event between deadlines. MQTT checks its configuration event during connection and active operation. A change cancels the old session and reloads the stored settings. It can also wake the reconnect wait. TCP checks its configuration event during connection and active operation, and waits on it when disabled or retrying.
 
 ## 9. Shell and HTTP integration
 
@@ -179,7 +183,7 @@ config get tcp_server max_clients
 config set tcp_server max_clients 5
 ```
 
-Shell accesses public APIs only. HTTP exposes seven GET/PUT endpoints through one shared handler; see [HTTP Server](05_http_server.md). Shell generic get/set delegates to the manager, but the archive’s `config show` explicitly lists only the original four groups. The 6 December Shell source still explicitly lists these four groups; the generic get/set commands use the manager.
+Shell accesses public APIs only. HTTP exposes eight GET/PUT endpoints through one shared handler; see [HTTP Server](05_http_server.md). Shell generic get/set delegates to the manager, and the current summary includes Network, Telemetry, TCP Client, TCP Server and MQTT Client.
 
 ## 10. Kconfig and memory
 

@@ -1,5 +1,23 @@
 {
     "version": 1,
+    "network": {
+        "ethernet": {
+            "enabled": true,
+            "priority": 1
+        },
+        "wifi": {
+            "enabled": false,
+            "priority": 2
+        },
+        "cellular": {
+            "enabled": true,
+            "priority": 3,
+            "apn": "internet",
+            "username": "",
+            "password": "",
+            "authentication": "none"
+        }
+    },
     "telemetry": {
         "enabled": true,
         "gnss_interval_ms": 10000,
@@ -28,7 +46,7 @@
     },
     "mqtt_client": {
         "enabled": true,
-        "host": "test.mosquitto.org",
+        "host": "broker.hivemq.com",
         "port": 1883,
         "client_id": "iot-edge-h563zi-test-8f31",
         "publish_topic": "iot-edge/h563zi-test-8f31/telemetry",

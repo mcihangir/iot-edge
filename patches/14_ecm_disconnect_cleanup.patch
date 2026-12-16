@@ -1,0 +1,58 @@
+diff --git a/subsys/usb/host/class/usbh_cdc_ecm.c b/subsys/usb/host/class/usbh_cdc_ecm.c
+index ac7615c2baee0262f7307fec824be22fbe787eaf..158163bb9f6a7d903789fd2f27c0f8c23fe4cc3b 100644
+--- a/subsys/usb/host/class/usbh_cdc_ecm.c
++++ b/subsys/usb/host/class/usbh_cdc_ecm.c
+@@ -958,7 +958,12 @@ static int interrupt_in_req_cb(struct usb_device *const udev, struct uhc_transfe
+ 	if (ret == 0) {
+ 		goto out;
+ 	}
+-	LOG_ERR("Interrupt IN resubmit failed: %d", ret);
++	if (ret == -ENODEV || ret == -ECONNRESET) {
++		/* Disconnect raced completion. No callback follows a rejected enqueue. */
++		ret = 0;
++	} else {
++		LOG_ERR("Interrupt IN resubmit failed: %d", ret);
++	}
+ detach:
+ 	h->comm_in_xfer = NULL;
+ release:
+@@ -1059,7 +1064,16 @@ static int bulk_in_req_cb(struct usb_device *const udev, struct uhc_transfer *co
+ 	if (ret == 0) {
+ 		goto out;
+ 	}
+-	LOG_ERR("Bulk IN resubmit failed: %d", ret);
++	if (ret == -ENODEV || ret == -ECONNRESET) {
++		/* Disconnect raced completion. No callback follows a rejected enqueue. */
++		ret = 0;
++		if (pkt != NULL) {
++			net_pkt_unref(pkt);
++			pkt = NULL;
++		}
++	} else {
++		LOG_ERR("Bulk IN resubmit failed: %d", ret);
++	}
+ detach:
+ 	slot->xfer = NULL;
+ release:
+@@ -1122,7 +1136,9 @@ static int submit_bulk_out_xfer(struct cdc_ecm_host_data *const host_data, struc
+ 	ret = usbh_xfer_enqueue(udev, xfer);
+ 	if (ret != 0) {
+ 		host_data->out[slot] = NULL;
+-		LOG_ERR("Failed to enqueue bulk OUT transfer: %d", ret);
++		if (ret != -ENODEV && ret != -ECONNRESET) {
++			LOG_ERR("Failed to enqueue bulk OUT transfer: %d", ret);
++		}
+ 		goto done;
+ 	}
+ 
+@@ -1171,7 +1187,9 @@ static int bulk_out_req_cb(struct usb_device *const udev, struct uhc_transfer *c
+ 		if (ret == 0) {
+ 			goto out;
+ 		}
+-		LOG_WRN("Bulk OUT ZLP failed: %d", ret);
++		if (ret != -ENODEV && ret != -ECONNRESET) {
++			LOG_WRN("Bulk OUT ZLP failed: %d", ret);
++		}
+ 	}
+ 	h->out[i] = NULL;
+ release:

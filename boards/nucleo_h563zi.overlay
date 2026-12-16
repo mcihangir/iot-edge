@@ -62,3 +62,13 @@
 &eth_phy {
     status = "okay";
 };
+
+/* Enable VBUS power on the user USB-C connector in host mode. */
+&gpiog {
+    usb-vbus-en {
+        gpio-hog;
+        gpios = <6 GPIO_ACTIVE_HIGH>;
+        output-high;
+        line-name = "usb-vbus-en";
+    };
+};

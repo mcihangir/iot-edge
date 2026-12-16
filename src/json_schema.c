@@ -112,6 +112,29 @@ static const struct json_obj_descr desc_json_status[] = {
  * Configuration JSON Descriptors
  * ============================================================ */
 
+/** @brief Shared interface settings. */
+static const struct json_obj_descr desc_json_interface[] = {
+    JSON_OBJ_DESCR_PRIM(struct network_interface_config, enabled, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct network_interface_config, priority, JSON_TOK_NUMBER)
+};
+
+/** @brief Cellular settings, including private storage fields. */
+static const struct json_obj_descr desc_json_cellular[] = {
+    JSON_OBJ_DESCR_PRIM(struct cellular_config, enabled, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct cellular_config, priority, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_PRIM(struct cellular_config, apn, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct cellular_config, username, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct cellular_config, password, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct cellular_config, authentication, JSON_TOK_STRING_BUF)
+};
+
+/** @brief Nested network configuration. */
+static const struct json_obj_descr desc_json_config_network[] = {
+    JSON_OBJ_DESCR_OBJECT(struct network_config, ethernet, desc_json_interface),
+    JSON_OBJ_DESCR_OBJECT(struct network_config, wifi, desc_json_interface),
+    JSON_OBJ_DESCR_OBJECT(struct network_config, cellular, desc_json_cellular)
+};
+
 /**
  * @brief Telemetry configuration JSON field descriptors.
  */
@@ -194,6 +217,7 @@ static const struct json_obj_descr desc_json_config_ftp_client[] = {
  */
 static const struct json_obj_descr desc_json_config_app[] = {
     JSON_OBJ_DESCR_PRIM(struct app_config, version, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_OBJECT(struct app_config, network, desc_json_config_network),
     JSON_OBJ_DESCR_OBJECT(struct app_config, telemetry, desc_json_config_telemetry),
     JSON_OBJ_DESCR_OBJECT(struct app_config, tcp_client, desc_json_config_tcp_client),
     JSON_OBJ_DESCR_OBJECT(struct app_config, tcp_server, desc_json_config_tcp_server),
@@ -262,6 +286,12 @@ const struct json_schema schema_status = {
 /* ============================================================
  * Configuration JSON Schemas
  * ============================================================ */
+
+/** @brief Network configuration JSON schema. */
+const struct json_schema schema_config_network = {
+    .fields = desc_json_config_network,
+    .field_count = ARRAY_SIZE(desc_json_config_network)
+};
 
 /**
  * @brief Telemetry configuration JSON schema.

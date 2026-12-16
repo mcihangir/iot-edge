@@ -1,0 +1,35 @@
+diff --git a/subsys/usb/host/usbh_ch9.c b/subsys/usb/host/usbh_ch9.c
+index d33d5005059ee608d8dacce9a4581c980230b79d..a8602b2d97eedbb7fd1150d91225e522bdd44472 100644
+--- a/subsys/usb/host/usbh_ch9.c
++++ b/subsys/usb/host/usbh_ch9.c
+@@ -199,6 +199,15 @@ int usbh_req_desc_cfg(struct usb_device *const udev,
+ 	return ret;
+ }
+ 
++int usbh_req_desc_str(struct usb_device *const udev,
++		      const uint8_t index, const uint16_t lang_id,
++		      struct net_buf *const desc_buf)
++{
++	uint16_t len = MIN(net_buf_tailroom(desc_buf), UINT8_MAX);
++
++	return usbh_req_desc(udev, USB_DESC_STRING, index, lang_id, len, desc_buf);
++}
++
+ int usbh_req_set_address(struct usb_device *const udev,
+ 			 const uint8_t addr)
+ {
+diff --git a/subsys/usb/host/usbh_ch9.h b/subsys/usb/host/usbh_ch9.h
+index 31f058b5fbf4c34aa4aadd54e06f15e7718f36c8..b892a75b3a5d022b54e00f7843cdbed7e76e461c 100644
+--- a/subsys/usb/host/usbh_ch9.h
++++ b/subsys/usb/host/usbh_ch9.h
+@@ -41,6 +41,10 @@ int usbh_req_desc_cfg(struct usb_device *const udev,
+ 		      const uint16_t len,
+ 		      struct usb_cfg_descriptor *const desc);
+ 
++int usbh_req_desc_str(struct usb_device *const udev,
++		      const uint8_t index, const uint16_t lang_id,
++		      struct net_buf *const desc_buf);
++
+ int usbh_req_set_alt(struct usb_device *const udev,
+ 		     const uint8_t iface,
+ 		     const uint8_t alt);

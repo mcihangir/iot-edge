@@ -1,7 +1,7 @@
 # 07 — MQTT Client Service
 
-**Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
-**Updated:** 2026-12-05  
+**Project:** IoT-Edge · Zephyr v4.5.0 (includes earlier v4.3.0 examples) · STM32 NUCLEO-H563ZI  
+**Updated:** 2026-12-14  
 **Status:** DNS, MQTT connection, subscription acknowledgement and outbound telemetry demonstrated on target. Inbound application commands and active-session configuration updates are not yet verified.
 
 ## 1. Purpose and architecture
@@ -51,7 +51,7 @@ Test configuration:
 {
     "mqtt_client": {
         "enabled": true,
-        "host": "test.mosquitto.org",
+        "host": "broker.hivemq.com",
         "port": 1883,
         "client_id": "iot-edge-h563zi-test-8f31",
         "publish_topic": "iot-edge/h563zi-test-8f31/telemetry",
@@ -75,7 +75,7 @@ Test configuration:
 
 The development profile uses QoS 0, clean session, retain false, and no authentication or device-side TLS. These are design choices, not MQTT requirements. Do not send confidential data through this public broker. Use a unique client ID to avoid disconnecting another client with the same ID.
 
-The service reads a configuration snapshot at the beginning of each outer-loop iteration. The snapshot stays valid while the session is active, including pointers to client ID and topics. Changes are picked up on subsequent outer-loop iterations; applying changes immediately during an active session is future work.
+The build default is `broker.hivemq.com:1883`. A saved MQTT configuration in NVS takes precedence. Check `config get mqtt_client host` on an upgraded board. To switch a saved profile, use `config set mqtt_client host broker.hivemq.com`. The thread reloads the configuration when its current attempt is canceled or the session ends.
 
 ## 4. Startup and connection lifecycle
 
@@ -105,7 +105,9 @@ The inner `while (connected)` loop owns the active session. It processes socket 
 | Active connection failure detected | Abort, discard pending messages, then reconnect |
 | Configuration changes during reconnect wait | Can wake the thread earlier if runtime events are enabled |
 
-A physical Ethernet disconnect does not directly set the MQTT `connected` flag in this version. Socket/protocol errors must be detected first. An explicit link-down wake-up and active config event are planned.
+The session guard checks the route generation, network readiness and MQTT configuration changes. A stale session stops using its socket. A change can wake the retry wait. A blocking call must return before the worker can react.
+
+The worker tracks the open TCP transport separately from broker acceptance. For a stale route, it requests [zero linger](17_network_manager.md#stale-socket-cleanup) before MQTT abort. A library disconnect clears transport ownership.
 
 ## 5. Socket polling, callbacks and keepalive
 
@@ -114,9 +116,12 @@ A physical Ethernet disconnect does not directly set the MQTT `connected` flag i
 The active loop is conceptually:
 
 ```c
-while (connected) {
+while (connected && session_valid()) {
     ret = client_process(MQTT_POLL_TIMEOUT_MS);
     if (ret < 0) {
+        break;
+    }
+    if (!session_valid()) {
         break;
     }
     ret = mqtt_live(&client);
@@ -130,7 +135,24 @@ while (connected) {
 }
 ```
 
-`client_process()` waits on the TCP socket using `zsock_poll()`, with a 500 ms timeout. Socket readability can wake it earlier; error and hang-up conditions are handled as connection failures. When readable, `mqtt_input()` parses the incoming MQTT data. The poll call does not monitor Zbus or configuration events.
+The thread polls for up to 500 ms. An invalid descriptor or stale session stops input immediately. If the broker sends a CONNACK and closes the socket, both POLLIN and POLLHUP can be present. The worker processes readable data before treating HUP or ERR as terminal. Only the closing path allows additional reads, each with zero poll timeout and a limit of four input calls in total. An incomplete final packet can still be lost. The worker never proceeds to subscription, keepalive or publication after observing closure.
+
+A rejected CONNACK records the broker code in the log and returns `-ECONNREFUSED`. A following DISCONNECT preserves the earlier failure. A closure without readable data cannot identify a broker rejection. The retry interval and route policy are unchanged.
+
+```mermaid
+flowchart TD
+    A[Poll socket] --> B{Valid socket and session?}
+    B -->|No| X[End attempt]
+    B -->|Yes| C{Readable?}
+    C -->|Yes| D[Process MQTT input]
+    D --> E{Callback or input failure?}
+    E -->|Yes| X
+    E -->|No| F{HUP or ERR?}
+    C -->|No| F
+    F -->|Yes| G[Bound remaining reads and close]
+    G --> X
+    F -->|No| H[Continue session]
+```
 
 `client.evt_cb = mqtt_event_handler` registers a function pointer with the MQTT library. The callback is invoked by the library while it processes events in the application's MQTT calls; it is not a separate application thread. For example, `mqtt_input()` processes a CONNACK and invokes the callback. A successful CONNACK sets `connected = true`; disconnect events set it to false and record a session error. `client_prepare()` and disconnect cleanup also reset the flag. A loop can exit via `break` before the flag is reset.
 
@@ -251,11 +273,13 @@ After resolving the eventfd allocation issue, UART logs showed the following suc
 
 The time from Network READY to SUBACK was 788 ms in this particular boot, not a guaranteed performance bound. HTTP status requests continued successfully.
 
-Browser test: connect to `wss://test.mosquitto.org:8081` and subscribe to `iot-edge/h563zi-test-8f31/telemetry` with QoS 0. Use a different browser client ID. The final screen capture showed 17 received messages and all four report types, demonstrating the Zbus-to-MQTT-to-browser path. A public broker is a development endpoint only.
+For a new check, use a separate client ID on the same broker and subscribe to `iot-edge/h563zi-test-8f31/telemetry` at QoS 0. Confirm receipt outside the board. The historical browser test used Mosquitto. Its timing and message counts do not validate this HiveMQ build.
 
 Further tests: disconnect and restore Ethernet; use a deliberately unreachable broker; disable all telemetry for longer than keepalive and observe PINGREQ/PINGRESP; verify message receipt, buffer exhaustion, stack usage and active configuration behavior. These scenarios are not all verified by the final capture.
 
 ## 10. DNS and eventfd troubleshooting
+
+**Cellular update, 14 December.** In the failed power-cycle capture, `Broker resolution failed: -101` occurs with a resolver timeout before MQTT connects. In other runs `MQTT connection failed: -128` followed successful resolution. These are different stages. Use the [USB and DNS test record](15_usb_validation.md) before changing broker settings. A local QoS 0 publish log alone cannot confirm delivery. See [chapter 17](17_network_manager.md) for active-session generation checks.
 
 Before the successful test, DHCP obtained an address and the gateway responded to ICMP, but `zsock_getaddrinfo()` returned `-11` (`DNS_EAI_SYSTEM`) immediately and the shell DNS command returned `-22` (`EINVAL`). The debug boot log then showed:
 
@@ -272,12 +296,12 @@ Useful diagnostics:
 
 ```text
 net dns
-net dns test.mosquitto.org A
+net dns broker.hivemq.com A
 net iface
 net ping 10.134.104.208
 ```
 
-`A` requests IPv4 address records. The gateway address above is from the test DHCP lease and will vary across networks. On Windows, `nslookup test.mosquitto.org` tests name resolution on the PC, not on the target.
+`A` requests IPv4 address records. The gateway address above is from the test DHCP lease and will vary across networks. On Windows, `nslookup broker.hivemq.com` tests name resolution on the PC, not on the target.
 
 For temporary debug logging:
 
@@ -299,7 +323,9 @@ Other production priorities: TLS and broker authentication, authorization of inb
 
 ## 12. Documentation scope
 
-The last full archive includes `src/services/mqtt/mqtt_client.c`; the outer lifecycle and inner active-session loop, subscriber behavior and buffer limits were checked against that source. The later boot log confirms MQTT connection and periodic telemetry publication. The HTTP status patch does not expose actual MQTT connection state. Active-session config changes, reliable delivery and offline storage remain unimplemented. See [Web UI](10_web_interface.md) and [TCP Client Service](09_tcp_client.md).
+Run `python tests/mqtt/run.py` on Linux with GCC. The harness compiles the production event handler, poll loop and connection wait. It uses real local stream sockets with a simulated MQTT decoder, synthetic poll flags and a simulated clock. Run `python tests/managers/run.py` for the manager suite. These checks do not exercise Zephyr networking or a live broker.
+
+On the board, verify subscription and delivery after modem restart and Ethernet failover. For the combined-event case use a controlled test broker that sends a rejection and immediately closes. Check for the actual refusal code when a complete CONNACK is available and confirm that only the next successful attempt subscribes. HTTP status does not expose MQTT session state. Reliable delivery and offline buffering remain outside this service.
 
 ## References
 

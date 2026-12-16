@@ -16,3 +16,16 @@ All SVG/PNG assets in the 6 December source archive are retained byte-for-byte. 
 | `persistent_configuration/` | Settings/NVS architecture, boot restore, save transaction, independent service records |
 
 Return to [documentation index](../README.md).
+
+## Manager diagrams
+
+| Folder | Diagrams | Chapter |
+|---|---|---|
+| `modem_manager/` | Session flow and AT ownership | [16](../16_modem_manager.md) |
+| `network_manager/` | Interface selection and connection generation | [17](../17_network_manager.md) |
+
+Each SVG has a Graphviz DOT source and an equivalent Mermaid MMD source. The chapters embed the SVG so diagrams remain visible in viewers without Mermaid support. To regenerate a diagram from this directory, run the following command and keep the corresponding Mermaid source synchronized.
+
+```sh
+dot -Tsvg modem_manager/session.dot -o modem_manager/session.svg
+```

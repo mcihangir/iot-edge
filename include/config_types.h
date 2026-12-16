@@ -24,7 +24,31 @@ enum config_id {
     CONFIG_UDP,
     CONFIG_HTTP_CLIENT,
     CONFIG_FTP_CLIENT,
+    CONFIG_NETWORK_POLICY,
     CONFIG_ID_COUNT
+};
+
+/** @brief Eligibility and preference for one network interface. */
+struct network_interface_config {
+    bool enabled;
+    int32_t priority; /**< 1..255, lower values take precedence. */
+};
+
+/** @brief Cellular policy and stored packet data profile. */
+struct cellular_config {
+    bool enabled;
+    int32_t priority;
+    char apn[101];
+    char username[64];
+    char password[64];
+    char authentication[5]; /**< none, pap or chap. */
+};
+
+/** @brief Network selection policy, independent of live link state. */
+struct network_config {
+    struct network_interface_config ethernet;
+    struct network_interface_config wifi;
+    struct cellular_config cellular;
 };
 
 /**
@@ -110,6 +134,7 @@ struct ftp_client_config {
 struct app_config {
     int32_t version;                 /**< Configuration format version. */
 
+    struct network_config network;
     struct telemetry_config telemetry;
     struct tcp_client_config tcp_client;
     struct tcp_server_config tcp_server;

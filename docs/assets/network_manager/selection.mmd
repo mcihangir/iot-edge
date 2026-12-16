@@ -1,0 +1,33 @@
+flowchart TD
+    A["Link, address, policy or modem event"]
+    B["Rescan Ethernet and ECM · Read network policy and loss flags"]
+    C{"Usable preferred IPv4 address?"}
+    D["Identify best usable route"]
+    E{"Better eligible candidate?"}
+    F{"Eligible link outside cooldown?"}
+    G["DISCONNECTED · Wait for event or retry"]
+    H["Set default before cold DHCP · CONNECTING"]
+    I["Start or follow DHCP · 25 s deadline"]
+    J{"Lease and preferred address?"}
+    K["Release owned probe · 30 s cooldown"]
+    L["Check Ethernet gateway and DNS · Planned switch: client close up to 2 s · Switch default and release old lease"]
+    M["Bind selected DNS (CID 1 or DHCP)"]
+    N["READY · Local IPv4 available"]
+    O["MQTT and TCP check generation"]
+    A --> B
+    B --> C
+    C -->|Yes| D
+    D --> E
+    E -->|No| L
+    E -->|Yes, keep current default| I
+    C -->|No| F
+    F -->|No| G
+    F -->|Yes| H
+    H --> I
+    I --> J
+    J -->|Timeout| K
+    K -->|Re-evaluate| B
+    J -->|Yes| L
+    L --> M
+    M --> N
+    N --> O
