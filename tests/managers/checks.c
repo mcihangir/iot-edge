@@ -11,7 +11,16 @@ static uint32_t session_generation;
 static bool reload_config;
 static int changed;
 #define CONFIG_APP_CONFIG_RUNTIME 1
-#define config_wait_changed(id,t) (changed==(id))
+static bool test_wait(enum config_id id, int64_t timeout)
+{
+    if (changed == (int)id) {
+        return true;
+    }
+    now_ms += timeout;
+    return false;
+}
+#define config_wait_changed(id,t) test_wait(id,t)
+#include "service_session.h"
 #include "guards.inc"
 
 static const char *rx;
@@ -150,11 +159,37 @@ int main(void)
     settings.ethernet=(struct network_interface_config){true,1};
     settings.cellular=profile;
     ecm.up=true;
-    assert(!network_manager_init());
+    registration_error=-ENOMEM;
+    assert(!network_manager_init() && !network_started && !registrations);
+    for (int retry=0; retry<3; ++retry) {
+        network_work=-1;
+        scan(NULL);
+        assert(!registrations && !network_started && network_work==30000);
+        assert(network_manager_get_state()==NETWORK_STATE_DISCONNECTED && !links[CELL].owned);
+        network_manager_refresh();
+        assert(network_work==30000);
+        now_ms+=network_work;
+    }
+    registration_error=0;
     scan(NULL);
+    assert(network_started && registrations==2);
+    assert(!network_manager_init() && registrations==2);
+    puts("PASS three deferred retries, automatic recovery and single registration");
     assert(route==&ecm && network_manager_get_state()==NETWORK_STATE_CONNECTING);
     bind_ip(&ecm,20);
     assert(resolver==4 && network_manager_get_state()==NETWORK_STATE_READY);
+    network_work=-1;
+    scan(NULL);
+    assert(network_work==HEALTH_CHECK_MS);
+    lock_busy=1;
+    scan(NULL);
+    assert(network_work==1000 && resolver==4 && bound_source==DNS_SOURCE_MANUAL);
+    lock_busy=0;
+    config_busy=1;
+    scan(NULL);
+    assert(network_work==1000 && selected==&links[CELL]);
+    config_busy=0;
+    puts("PASS periodic reconciliation and nonblocking config retry");
     const uint8_t expected[]={213,74,0,4,213,74,1,4};
     assert(bound_source==DNS_SOURCE_MANUAL && !memcmp(applied,expected,sizeof(expected)));
     assert(context_reads==2);
@@ -186,34 +221,36 @@ int main(void)
     assert(route==&ecm && generation==0 && !links[WIRED].owned && session_valid());
     now_ms+=RETRY_MS;
     scan(NULL);
-    assert(network_manager_begin_attempt(CONFIG_TCP_CLIENT)==0);
-    assert(network_manager_begin_attempt(CONFIG_MQTT_CLIENT)==0);
+    assert(network_manager_route_acquire()==0);
+    assert(network_manager_route_acquire()==0);
     bind_ip(&lan,10);
     assert(retiring==&links[CELL] && !selected && route==&ecm && resolver==4);
     assert(links[CELL].owned && network_manager_get_state()==NETWORK_STATE_DISCONNECTED);
-    network_manager_end_attempt(CONFIG_TCP_CLIENT);
+    network_manager_route_release();
     scan(NULL);
     assert(route==&ecm && links[CELL].owned && generation==1);
-    network_manager_end_attempt(CONFIG_MQTT_CLIENT);
+    network_manager_route_release();
     scan(NULL);
-    assert(!retiring && !active_clients);
+    assert(!retiring && !route_pins);
     puts("PASS missing gateway/DNS and ordered client shutdown before lease release");
     assert(!session_valid() && client_check()==-ENETDOWN);
-    assert(route_changes & BIT(CONFIG_TCP_CLIENT));
-    assert(route_changes & BIT(CONFIG_MQTT_CLIENT));
-    session_generation=network_manager_begin_attempt(CONFIG_TCP_CLIENT);
-    assert(!(route_changes & BIT(CONFIG_TCP_CLIENT)));
-    assert(route_changes & BIT(CONFIG_MQTT_CLIENT));
-    assert(network_manager_begin_attempt(CONFIG_MQTT_CLIENT)==session_generation);
-    assert(!route_changes);
-    network_manager_client_changed(CONFIG_MQTT_CLIENT);
-    assert(route_changes==BIT(CONFIG_MQTT_CLIENT));
-    network_manager_end_attempt(CONFIG_MQTT_CLIENT);
-    network_manager_begin_attempt(CONFIG_MQTT_CLIENT);
-    network_manager_end_attempt(CONFIG_MQTT_CLIENT);
-    network_manager_end_attempt(CONFIG_TCP_CLIENT);
-    assert(!route_changes);
-    puts("PASS independent retry wakeups and stale event clearing");
+    session_generation=network_manager_generation();
+    int32_t delay=0;
+    for (int i=0; i<5; ++i) {
+        int64_t start=now_ms;
+        service_retry(CONFIG_TCP_CLIENT,session_generation,5000,&delay);
+        assert(now_ms-start==MIN(5000<<i,60000));
+    }
+    delay=0;
+    assert(service_delay(3600000,&delay)==3600000 && delay==3600000);
+    changed=CONFIG_MQTT_CLIENT;
+    service_retry(CONFIG_MQTT_CLIENT,session_generation,5000,&delay);
+    assert(delay==0);
+    changed=0;
+    int64_t before=now_ms;
+    service_retry(CONFIG_TCP_CLIENT,session_generation-1,5000,&delay);
+    assert(delay==0 && before==now_ms);
+    puts("PASS retry cap, long configured interval, config and stale route cancellation");
     puts("PASS MQTT and TCP stale generation and config guards");
     assert(bound_source==DNS_SOURCE_DHCPV4 && applied[0]==1234 && !applied[1]);
     assert(route==&lan && resolver==8 && !links[CELL].owned && generation==1);
@@ -286,7 +323,7 @@ int main(void)
     settings.ethernet.enabled=true;
     lan.up=true;
     scan(NULL);
-    network_manager_begin_attempt(CONFIG_MQTT_CLIENT);
+    network_manager_route_acquire();
     bind_ip(&lan,10);
     assert(retiring && route==&ecm);
     lan.up=false;
@@ -294,11 +331,11 @@ int main(void)
     scan(NULL);
     assert(!retiring && route==&ecm && selected==&links[CELL] && resolver==4);
     assert(network_manager_get_state()==NETWORK_STATE_READY && links[CELL].owned);
-    network_manager_end_attempt(CONFIG_MQTT_CLIENT);
+    network_manager_route_release();
     puts("PASS Ethernet removed during a planned switch");
     lan.up=true;
     scan(NULL);
-    network_manager_begin_attempt(CONFIG_MQTT_CLIENT);
+    network_manager_route_acquire();
     bind_ip(&lan,10);
     assert(retiring && route==&ecm);
     now_ms+=CLOSE_TIMEOUT_MS;
@@ -308,31 +345,31 @@ int main(void)
     network_event_handler(&iface_cb,NET_EVENT_IF_DOWN,&lan);
     scan(NULL);
     assert(!retiring && route==&ecm && !links[WIRED].owned);
-    network_manager_end_attempt(CONFIG_MQTT_CLIENT);
+    network_manager_route_release();
     /* Repeated promotion and physical fallback must neither leak a client
      * reference nor restart a session for an unchanged lease.
      */
     bind_ip(&ecm,20);
     for (int cycle=0; cycle<100; ++cycle) {
         uint32_t previous=network_manager_generation();
-        assert(network_manager_begin_attempt(CONFIG_MQTT_CLIENT)==previous);
-        assert(network_manager_begin_attempt(CONFIG_TCP_CLIENT)==previous);
+        assert(network_manager_route_acquire()==previous);
+        assert(network_manager_route_acquire()==previous);
         lan.up=true;
         scan(NULL);
         assert(selected==&links[CELL] && route==&ecm && resolver==4);
         bind_ip(&lan,10);
         assert(retiring==&links[CELL] && route==&ecm && links[CELL].owned);
-        network_manager_prepare_tcp_close(-1,previous);
-        network_manager_prepare_tcp_close(17,network_manager_generation());
+        service_prepare_close(-1,previous);
+        service_prepare_close(17,network_manager_generation());
         assert(linger_calls==cycle);
-        network_manager_prepare_tcp_close(17,previous);
+        service_prepare_close(17,previous);
         assert(linger_calls==cycle+1);
-        network_manager_end_attempt(cycle%2 ? CONFIG_MQTT_CLIENT : CONFIG_TCP_CLIENT);
+        network_manager_route_release();
         scan(NULL);
         assert(retiring && route==&ecm && resolver==4);
-        network_manager_end_attempt(cycle%2 ? CONFIG_TCP_CLIENT : CONFIG_MQTT_CLIENT);
+        network_manager_route_release();
         scan(NULL);
-        assert(selected==&links[WIRED] && !active_clients && !retiring);
+        assert(selected==&links[WIRED] && !route_pins && !retiring);
         assert(resolver==8 && bound_source==DNS_SOURCE_DHCPV4 && !links[CELL].owned);
         bind_ip(&lan,10);
         assert(network_manager_generation()==previous+1);
@@ -344,7 +381,14 @@ int main(void)
         assert(network_manager_generation()==previous+2 && selected==&links[CELL]);
         assert(resolver==4 && bound_source==DNS_SOURCE_MANUAL);
     }
-    puts("PASS 100 ECM to Ethernet to ECM cycles, alternating client close order");
+    scan(NULL);
+    assert(network_work==HEALTH_CHECK_MS);
+    ecm.up=false; /* Intentionally omit the IF_DOWN event. */
+    now_ms+=network_work;
+    scan(NULL);
+    assert(!selected && network_manager_get_state()==NETWORK_STATE_DISCONNECTED);
+    puts("PASS missed IF_DOWN recovered by scheduled reconciliation");
+    puts("PASS 100 ECM to Ethernet to ECM cycles with overlapping anonymous pins");
     puts("PASS bounded handover and immediate physical loss");
     puts("PASS dynamic CID1 DNS, source removal, fallback, late secondary and deduplication");
     puts("PASS config revision cancellation, mid-command close and 100 simulated session cycles");

@@ -12,33 +12,20 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
+#if defined(CONFIG_TASK_WDT)
+#include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/task_wdt/task_wdt.h>
+#endif
 #include "config_manager.h"
 #include "telemetry_manager.h"
 #include "app_io.h"
-
-#if defined(CONFIG_APP_PWM_LED)
 #include "pwm_led.h"
-#endif
-
-#if defined(CONFIG_APP_NETWORKING)
 #include "network_manager.h"
-#endif
-
-#if defined(CONFIG_APP_TCP_CLIENT)
 #include "tcp_client.h"
-#endif
-
-#if defined(CONFIG_APP_HTTP_SERVER)
 #include "http_server.h"
-#endif
-
-#if defined(CONFIG_APP_MQTT_CLIENT)
 #include "mqtt_client.h"
-#endif
-
-#if defined(CONFIG_APP_MODEM_MANAGER)
 #include "modem_manager.h"
-#endif
 
 LOG_MODULE_REGISTER(main, CONFIG_APP_LOG_LEVEL);
 
@@ -54,7 +41,7 @@ int main(void)
 {
     int ret;
 
-    LOG_INF("IoT-Edge application started");
+    LOG_INF("IoT-Edge v0.0 application started");
 
     ret = config_init();
     if (ret < 0) {
@@ -62,44 +49,46 @@ int main(void)
         return ret;
     }
 
-#if defined(CONFIG_APP_NETWORKING)
-    network_manager_init();
+#if defined(CONFIG_TASK_WDT)
+    const struct device *fallback = NULL;
+
+#if defined(CONFIG_TASK_WDT_HW_FALLBACK)
+    fallback = DEVICE_DT_GET(DT_ALIAS(watchdog0));
+#endif
+    ret = task_wdt_init(fallback);
+    if (ret < 0) {
+        LOG_ERR("Progress watch initialization failed: %d", ret);
+        return ret;
+    }
 #endif
 
-#if defined(CONFIG_APP_HTTP_SERVER)
+    ret = network_manager_init();
+    if (ret < 0) {
+        LOG_ERR("Network Manager scheduling failed: %d", ret);
+    }
+
     ret = app_http_server_init();
     if (ret < 0) {
         LOG_ERR("HTTP Server initialization failed: %d", ret);
-        return ret;
     }
-#endif
 
-#if defined(CONFIG_APP_TCP_CLIENT)
     tcp_client_init();
-#endif
 
-#if defined(CONFIG_APP_PWM_LED)
     ret = pwm_led_init();
     if (ret < 0) {
         LOG_ERR("PWM LED initialization failed: %d", ret);
-        return ret;
     }
-#endif
 
     app_io_init();
 
     telemetry_init();
 
- #if defined(CONFIG_APP_MQTT_CLIENT)
     mqtt_service_init();
-#endif
 
-#if defined(CONFIG_APP_MODEM_MANAGER)
     ret = modem_manager_init();
     if (ret < 0) {
         LOG_ERR("Modem Manager initialization failed: %d", ret);
     }
-#endif
 
     LOG_INF("Application initialization completed");
 

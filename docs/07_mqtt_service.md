@@ -94,9 +94,9 @@ void mqtt_service_init(void)
 
 The service initializer is intentionally named differently from Zephyr's `mqtt_client_init(struct mqtt_client *)`, which initializes the library context.
 
-![MQTT lifecycle](assets/mqtt_service/lifecycle.svg)
+See [current session behavior](20_service_isolation.md).
 
-The outer `while (true)` loop owns the lifecycle. It reads configuration, waits for network readiness, resolves the broker, initializes the MQTT context, connects and sends a subscription request. It enables the Zbus Message Subscriber after the connection and successful subscription request submission. This does not wait for SUBACK; SUBACK is processed later as an incoming packet.
+The outer `while (true)` loop owns the lifecycle. It reads configuration, waits for network readiness, resolves the broker, initializes the MQTT context, connects and sends a subscription request. The worker processes inbound packets while waiting up to 10 seconds for a matching successful QoS 0 SUBACK. Only then does it flush and enable the Zbus subscriber under the channel lock. Rejection closes the session and enters bounded backoff.
 
 The inner `while (connected)` loop owns the active session. It processes socket input, services keepalive and sends queued outbound messages. Any detected fatal error breaks the inner loop, disables and drains the subscriber, aborts the connection, and proceeds to the reconnect wait.
 
@@ -105,7 +105,7 @@ The inner `while (connected)` loop owns the active session. It processes socket 
 | Configuration read error | Log; retry after 1 second |
 | MQTT disabled | Wait for configuration change (or indefinitely without runtime config) |
 | Network not ready | Wait up to 5 seconds, then re-read configuration |
-| DNS or MQTT setup failure | Retry after configured reconnect delay |
+| DNS or MQTT setup failure | Retry with bounded backoff from the configured initial delay |
 | Active connection failure detected | Abort, discard pending messages, then reconnect |
 | Configuration changes during reconnect wait | Can wake the thread earlier if runtime events are enabled |
 
@@ -164,8 +164,8 @@ flowchart TD
 |---|---|
 | `MQTT_EVT_CONNACK` | Broker connection acceptance or rejection |
 | `MQTT_EVT_DISCONNECT` | Connection loss / termination notification |
-| `MQTT_EVT_SUBACK` | Subscription acknowledgement; inspect granted return code for robust validation |
-| `MQTT_EVT_PUBLISH` | Incoming payload processing; current design reads and logs it |
+| `MQTT_EVT_SUBACK` | Validate message ID 1 and exactly one successful QoS 0 result |
+| `MQTT_EVT_PUBLISH` | Read fragments with a 5 s total deadline. Log byte count at debug level |
 | `MQTT_EVT_PINGRESP` | Broker response to keepalive ping |
 
 The receive callback currently provides no authenticated application-command execution. Receiving a command payload was not separately demonstrated in the final test.
@@ -179,7 +179,7 @@ The receive callback currently provides no authenticated application-command exe
 | `mqtt_connect()` / CONNACK wait | TCP connect timeout and application CONNACK deadline |
 | `zsock_poll()` | Socket event or 500 ms timeout during an active session |
 | `zbus_sub_wait_msg(..., K_NO_WAIT)` | Non-blocking FIFO read |
-| `mqtt_publish()` / payload read | May block depending on transport and socket behavior |
+| `mqtt_publish()` / payload read | Request a 5 s send timeout after CONNACK. Read payload fragments without blocking |
 | `config_wait_changed()` | Configuration event or retry timeout; indefinite when disabled |
 
 The 500 ms poll timeout bounds the idle socket wait, not the complete loop latency. Zbus messages do not wake the socket poll. They remain queued until the thread resumes and drains them.

@@ -10,7 +10,7 @@ Network Manager selects the default interface, starts and stops its DHCP clients
 
 [Mermaid source](assets/network_manager/selection.mmd) · [Graphviz source](assets/network_manager/selection.dot)
 
-The decision chart spans multiple events. The work item returns while DHCP is in progress. Link, address, DHCP-bound, modem and policy events schedule a rescan. A deadline schedules a later attempt if the expected event never arrives.
+The decision chart spans multiple events. The work item returns while DHCP is in progress. Link, address, DHCP-bound, modem and policy events schedule a rescan. An idle worker schedules another scan after 30 s. Earlier DHCP, retry, DNS and handover deadlines take priority. An immediate refresh remains event driven.
 
 | Interface | Default policy | Eligibility |
 |---|---|---|
@@ -37,11 +37,11 @@ Lower numbers win. Interface numbers shown by the shell can change. A preferred 
 
 An Ethernet candidate must supply a nonzero IPv4 gateway and at least one nonzero DHCP DNS address before replacing a usable cellular route. A static Ethernet address with no staged DNS cannot preempt cellular. This rule only guards promotion. Cold start and actual loss still permit local IPv4 use. The checks do not test Internet connectivity. A captive portal, a broken uplink or blocked MQTT may still pass. There is no automatic switch back on broker rejection.
 
-The manager removes READY and advances the generation once. Each TCP or MQTT worker registers its attempt before checking the generation and releases it after closing the socket or canceling setup. The last release wakes the network work item. The old lease remains usable while the clients exit, up to 2 s. Work is rescheduled without blocking the system queue. If Ethernet disappears in the meantime, the manager can reuse the existing cellular lease. A physical loss on the active path skips the wait. Closing a socket does not guarantee that the TCP stack has finished retransmissions.
+The manager removes READY and advances the generation once. An anonymous route reference protects cleanup. Each holder checks READY and generation after acquiring and releases exactly once, including on cancellation. The last release wakes the network work item. The old lease remains usable while the clients exit, up to 2 s. Work is rescheduled without blocking the system queue. If Ethernet disappears in the meantime, the manager can reuse the existing cellular lease. A physical loss on the active path skips the wait. Closing a socket does not guarantee that the TCP stack has finished retransmissions.
 
 ### Stale socket cleanup
 
-The application enables `CONFIG_NET_CONTEXT_LINGER=y`. When the route generation changes, each worker calls `network_manager_prepare_tcp_close()` on its open socket before `zsock_close()` or `mqtt_abort()`. MQTT retains ownership and the worker skips descriptors already released by the library. The helper requests SO_LINGER with zero seconds so an established connection closes with a reset instead of waiting for FIN retransmissions. Unsent bytes can be discarded.
+The application enables `CONFIG_NET_CONTEXT_LINGER=y`. When the route generation changes, each worker calls `service_prepare_close()` on its open socket before `zsock_close()` or `mqtt_abort()`. MQTT retains ownership and the worker skips descriptors already released by the library. The helper requests SO_LINGER with zero seconds so an established connection closes with a reset instead of waiting for FIN retransmissions. Unsent bytes can be discarded.
 
 A same-generation close keeps the original behavior. If setting the option fails, the worker logs a warning and still closes the socket. Already queued frames and sudden loss can still cause errors. The Linux loopback checks in `python tests/managers/run.py` exercise the helper using Linux socket aliases. Check for `CONFIG_NET_CONTEXT_LINGER=y` in build/zephyr/.config before the target test.
 
@@ -69,8 +69,8 @@ When the route or source changes, `update_dns()` removes the previous interface 
 |---|---|
 | `network_manager_get_state()` | Returns DISCONNECTED, CONNECTING or READY. |
 | `network_manager_wait_ready()` | Waits for the shared readiness event. Returns -EAGAIN on timeout. |
-| `network_manager_begin_attempt()` / `network_manager_end_attempt()` | Register a TCP or MQTT attempt and release it after cancellation or socket cleanup. Each worker owns one bit. |
-| `network_manager_wait_change()` | Waits on a client-specific retry bit. Route invalidation wakes both clients. Configuration changes wake the relevant client. |
+| `network_manager_route_acquire()` / `network_manager_route_release()` | Hold a route for bounded handover. There is no service ID or per-service event bit. |
+| `network_manager_generation()` | Compare the saved generation during I/O and retry. A service waits on its own config event in slices of at most 500 ms. |
 | [MQTT](../src/services/mqtt/mqtt_client.c) | Checks generation and configuration around DNS, connection and publication. Blocking calls can finish before stale results are rejected. |
 | [TCP](../src/services/tcp/tcp_client.c) | Checks the session during non-blocking connect and I/O, then closes its own socket when stale. |
 

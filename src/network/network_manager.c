@@ -13,7 +13,6 @@
 #include <zephyr/kernel.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/net_ip.h>
-#include <zephyr/net/socket.h>
 #include <zephyr/net/dhcpv4.h>
 #include <zephyr/net/net_mgmt.h>
 #include <zephyr/net/net_event.h>
@@ -31,6 +30,10 @@
 #include "network_manager.h"
 
 LOG_MODULE_REGISTER(network_manager, CONFIG_APP_LOG_LEVEL);
+
+#include "progress_watch.h"
+
+static int scan_watch = -1;
 
 /* Network event callback instance */
 static struct net_mgmt_event_callback dhcp_cb;
@@ -51,9 +54,9 @@ K_EVENT_DEFINE(network_events);
  */
 static void network_print_info(struct net_if *iface)
 {
-    struct in_addr *ip_addr;
-    struct in_addr netmask;
-    struct in_addr gateway;
+    struct net_in_addr *ip_addr;
+    struct net_in_addr netmask;
+    struct net_in_addr gateway;
 
     char ip_str[NET_IPV4_ADDR_LEN];
     char mask_str[NET_IPV4_ADDR_LEN];
@@ -71,9 +74,9 @@ static void network_print_info(struct net_if *iface)
     gateway = net_if_ipv4_get_gw(iface);
 
     /* Convert binary IPv4 addresses to printable strings */
-    net_addr_ntop(AF_INET, ip_addr, ip_str, sizeof(ip_str));
-    net_addr_ntop(AF_INET, &netmask, mask_str, sizeof(mask_str));
-    net_addr_ntop(AF_INET, &gateway, gw_str, sizeof(gw_str));
+    net_addr_ntop(NET_AF_INET, ip_addr, ip_str, sizeof(ip_str));
+    net_addr_ntop(NET_AF_INET, &netmask, mask_str, sizeof(mask_str));
+    net_addr_ntop(NET_AF_INET, &gateway, gw_str, sizeof(gw_str));
 
     LOG_INF("Interface index: %d", net_if_get_by_iface(iface));
     LOG_INF("IPv4 address: %s", ip_str);
@@ -123,6 +126,7 @@ static void network_set_state(enum network_state new_state)
 #define LEASE_MS 25000
 #define RETRY_MS 30000
 #define DNS_COUNT 2
+#define HEALTH_CHECK_MS 30000
 
 enum adapter_id { WIRED, CELL, ADAPTERS };
 
@@ -141,7 +145,7 @@ static struct adapter links[ADAPTERS];
 static struct adapter *selected;
 static struct adapter *retiring;
 static int64_t close_deadline;
-static atomic_t active_clients;
+static atomic_t route_pins;
 static uint32_t selected_ip;
 static atomic_t generation;
 static atomic_t started;
@@ -153,66 +157,23 @@ static int dns_iface;
 static enum dns_server_source applied_source;
 static void scan(struct k_work *work);
 K_WORK_DELAYABLE_DEFINE(network_work, scan);
-K_EVENT_DEFINE(route_changes);
+
 
 uint32_t network_manager_generation(void)
 {
     return (uint32_t)atomic_get(&generation);
 }
 
-void network_manager_client_changed(enum config_id client)
+uint32_t network_manager_route_acquire(void)
 {
-    if (client == CONFIG_MQTT_CLIENT || client == CONFIG_TCP_CLIENT) {
-        k_event_post(&route_changes, BIT(client));
-    }
+    atomic_inc(&route_pins);
+    return network_manager_generation();
 }
 
-uint32_t network_manager_begin_attempt(enum config_id client)
+void network_manager_route_release(void)
 {
-    uint32_t current = network_manager_generation();
-
-    /* One consumer per bit. A concurrent loss changes generation, and a
-     * concurrent configuration edit also sets the separate config event.
-     */
-    if (client == CONFIG_TCP_CLIENT || client == CONFIG_MQTT_CLIENT) {
-        atomic_or(&active_clients, BIT(client));
-        k_event_clear(&route_changes, BIT(client));
-    }
-    return current;
-}
-
-void network_manager_prepare_tcp_close(int fd, uint32_t previous)
-{
-    if (fd < 0 || previous == network_manager_generation()) {
-        return;
-    }
-
-    /* A FIN may be retransmitted after DHCP removes the old gateway.
-     * Discard queued bytes only for a session invalidated by a route change.
-     */
-    const struct net_linger option = { .l_onoff = 1, .l_linger = 0 };
-
-    if (zsock_setsockopt(fd, ZSOCK_SOL_SOCKET, ZSOCK_SO_LINGER, &option, sizeof(option)) < 0) {
-        LOG_WRN("Stale TCP socket will use normal close (errno %d)", errno);
-    }
-}
-
-void network_manager_end_attempt(enum config_id client)
-{
-    if (client == CONFIG_TCP_CLIENT || client == CONFIG_MQTT_CLIENT) {
-        atomic_and(&active_clients, ~BIT(client));
-        if (network_manager_get_state() == NETWORK_STATE_DISCONNECTED) {
-            network_manager_refresh();
-        }
-    }
-}
-
-void network_manager_wait_change(enum config_id client, uint32_t previous, k_timeout_t timeout)
-{
-    if (previous == network_manager_generation()) {
-        k_event_wait_safe(&route_changes, BIT(client), false, timeout);
-    } else {
-        k_event_clear(&route_changes, BIT(client));
+    if (atomic_dec(&route_pins) == 1 && network_manager_get_state() == NETWORK_STATE_DISCONNECTED) {
+        network_manager_refresh();
     }
 }
 
@@ -294,7 +255,7 @@ static void capture_dns(struct net_dhcpv4_option_callback *cb, size_t length, en
     network_manager_refresh();
 }
 
-static void update_dns(struct adapter *link)
+static void update_dns(struct adapter *link, int64_t *wake)
 {
     uint32_t values[DNS_COUNT] = {0};
     struct net_sockaddr_in address[DNS_COUNT] = {0};
@@ -307,8 +268,19 @@ static void update_dns(struct adapter *link)
     enum dns_server_source source = DNS_SOURCE_DHCPV4;
 
 #if defined(CONFIG_APP_MODEM_MANAGER)
-    if (link == &links[CELL] && modem_manager_get_dns(values)) {
-        source = DNS_SOURCE_MANUAL;
+    if (link == &links[CELL]) {
+        int result = modem_manager_get_dns(values);
+
+        if (result < 0) {
+            /* Never wait for the USB worker. Retain only a current binding. */
+            int64_t retry_at = k_uptime_get() + 1000;
+            *wake = MIN(*wake, retry_at);
+            if (dns_iface == index && !dns_dirty) {
+                return;
+            }
+        } else if (result > 0) {
+            source = DNS_SOURCE_MANUAL;
+        }
     }
 #endif
     for (size_t i = 0; link && i < DNS_COUNT; ++i) {
@@ -322,6 +294,9 @@ static void update_dns(struct adapter *link)
             servers[n] = (const struct net_sockaddr *)&address[n];
             ++n;
         }
+    }
+    if (!n) {
+        index = 0;
     }
     if (!dns_dirty && source == applied_source && index == dns_iface && !memcmp(values, applied, sizeof(values))) {
         return;
@@ -390,9 +365,29 @@ static void invalidate(void)
         selected = NULL;
         selected_ip = 0;
         atomic_inc(&generation);
-        k_event_post(&route_changes, BIT(CONFIG_TCP_CLIENT) | BIT(CONFIG_MQTT_CLIENT));
         dns_dirty = true;
     }
+}
+
+/** @brief Only the network work item registers callbacks, once per successful startup. */
+static int register_network_callbacks(void)
+{
+    net_mgmt_init_event_callback(&dhcp_cb, network_event_handler,
+                                 NET_EVENT_IPV4_DHCP_BOUND | NET_EVENT_IPV4_ADDR_ADD | NET_EVENT_IPV4_ADDR_DEL);
+    net_mgmt_init_event_callback(&iface_cb, network_event_handler, NET_EVENT_IF_UP | NET_EVENT_IF_DOWN);
+    net_dhcpv4_init_option_callback(&dns_callback, capture_dns, 6, option_data, sizeof(option_data));
+    int ret = net_dhcpv4_add_option_callback(&dns_callback);
+
+    if (ret < 0) {
+        LOG_ERR("DHCP DNS callback registration failed (%d), retry in 30 s", ret);
+        return ret;
+    }
+    net_mgmt_add_event_callback(&dhcp_cb);
+    net_mgmt_add_event_callback(&iface_cb);
+    net_if_foreach(discover, NULL);
+    scan_watch = progress_start();
+    atomic_set(&started, 1);
+    return 0;
 }
 
 static void scan(struct k_work *work)
@@ -401,13 +396,19 @@ static void scan(struct k_work *work)
     struct adapter *best = NULL;
     struct adapter *probe = NULL;
     int64_t now = k_uptime_get();
-    int64_t wake = INT64_MAX;
+    int64_t wake = now + HEALTH_CHECK_MS;
 
     ARG_UNUSED(work);
-    if (config_get(CONFIG_NETWORK_POLICY, &policy, sizeof(policy))) {
+    if (!atomic_get(&started) && register_network_callbacks() < 0) {
+        k_work_schedule(&network_work, K_SECONDS(30));
+        return;
+    }
+
+    if (config_try_get(CONFIG_NETWORK_POLICY, &policy, sizeof(policy))) {
         k_work_schedule(&network_work, K_SECONDS(1));
         return;
     }
+    progress_feed(scan_watch);
     links[WIRED].priority = policy.ethernet.priority;
     links[CELL].priority = policy.cellular.priority;
     for (size_t i = 0; i < ADAPTERS; i++) {
@@ -480,12 +481,12 @@ static void scan(struct k_work *work)
         invalidate();
     }
     if (retiring) {
-        if (best != retiring && address_of(retiring) && atomic_get(&active_clients)) {
+        if (best != retiring && address_of(retiring) && atomic_get(&route_pins)) {
             if (now < close_deadline) {
                 k_work_schedule(&network_work, K_MSEC(close_deadline - now));
                 return;
             }
-            LOG_WRN("Route switch proceeding after client close timeout");
+            LOG_WRN("Route switch proceeding after route release timeout");
         }
         retiring = NULL;
     }
@@ -503,7 +504,7 @@ static void scan(struct k_work *work)
             stop_lease(link);
         }
     }
-    update_dns(best);
+    update_dns(best, &wake);
     if (dns_dirty) {
         wake = MIN(wake, now + 5000);
     }
@@ -531,30 +532,21 @@ static void scan(struct k_work *work)
         }
         wake = MIN(wake, probe->deadline);
     }
-    if (wake != INT64_MAX) {
-        /* Preserve immediate work submitted during DHCP or DNS processing. */
-        k_work_schedule(&network_work, K_MSEC(MAX(1, wake - k_uptime_get())));
-    }
+    /* Reconcile even if a link event was missed. Preserve pending immediate work. */
+    int64_t remaining = wake - k_uptime_get();
+    k_work_schedule(&network_work, K_MSEC(MAX(1, remaining)));
 }
 
 int network_manager_init(void)
 {
-    net_mgmt_init_event_callback(&dhcp_cb, network_event_handler,
-                                 NET_EVENT_IPV4_DHCP_BOUND | NET_EVENT_IPV4_ADDR_ADD | NET_EVENT_IPV4_ADDR_DEL);
-    net_mgmt_init_event_callback(&iface_cb, network_event_handler, NET_EVENT_IF_UP | NET_EVENT_IF_DOWN);
-    net_mgmt_add_event_callback(&dhcp_cb);
-    net_mgmt_add_event_callback(&iface_cb);
-    net_dhcpv4_init_option_callback(&dns_callback, capture_dns, 6, option_data, sizeof(option_data));
-    int ret = net_dhcpv4_add_option_callback(&dns_callback);
-
-    if (ret < 0) {
-        LOG_ERR("DHCP DNS callback registration failed: %d", ret);
-        return ret;
+    if (atomic_get(&started)) {
+        return 0;
     }
-    net_if_foreach(discover, NULL);
-    atomic_set(&started, 1);
-    network_manager_refresh();
-    return 0;
+
+    /* Preserve an existing retry deadline if initialization is requested again. */
+    int ret = k_work_schedule(&network_work, K_NO_WAIT);
+
+    return ret < 0 ? ret : 0;
 }
 
 /**

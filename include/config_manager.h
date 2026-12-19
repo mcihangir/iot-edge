@@ -24,6 +24,9 @@
  */
 int config_init(void);
 
+/** @brief Copy a snapshot without waiting for storage writes. Returns -EAGAIN if busy. */
+int config_try_get(enum config_id id, void *data, size_t size);
+
 /**
  * @brief Get a private service snapshot including unmasked credentials. Do not log it.
  *

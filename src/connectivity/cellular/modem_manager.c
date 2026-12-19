@@ -28,6 +28,10 @@
 
 LOG_MODULE_REGISTER(modem_manager, CONFIG_APP_LOG_LEVEL);
 
+#include "progress_watch.h"
+
+static int modem_watch = -1;
+
 
 #define MODEM_UART_NAME             "usbh_vs_0"
 #define MODEM_UART_RX_SIZE          1024
@@ -135,9 +139,11 @@ bool modem_manager_ecm_active(void)
     return at_client_is_ready() && atomic_get(&state) == ACTIVE;
 }
 
-bool modem_manager_get_dns(uint32_t servers[2])
+int modem_manager_get_dns(uint32_t servers[2])
 {
-    k_mutex_lock(&modem_session_lock, K_FOREVER);
+    if (k_mutex_lock(&modem_session_lock, K_NO_WAIT) != 0) {
+        return -EAGAIN;
+    }
     bool valid = modem_manager_ecm_active() && session_dns[0];
 
     if (valid) {
@@ -357,6 +363,7 @@ static int exchange(const char *cmd, int timeout_ms, struct request *raw)
     int64_t until = k_uptime_get() + timeout_ms;
 
     while (at_client_is_ready() && !reply.result) {
+        progress_feed(modem_watch);
         int64_t left = until - k_uptime_get();
 
         if (left <= 0) {
@@ -550,6 +557,7 @@ static void run_session(void)
     snapshot = atomic_get(&revision);
     transition(PROBING);
     while (at_client_is_ready()) {
+        progress_feed(modem_watch);
         if (resync) {
             /* Discard late terminal lines before probing the channel again. */
             int64_t until = k_uptime_get() + 1000;
@@ -640,7 +648,7 @@ static void run_session(void)
 /** @brief Initialize the controller once. A modem unplug never resets the host. */
 static void modem_worker(void *p1, void *p2, void *p3)
 {
-    const struct device *dev = device_get_binding(MODEM_UART_NAME);
+    const struct device *dev;
     struct modem_pipe *pipe;
     int ret;
 
@@ -648,21 +656,19 @@ static void modem_worker(void *p1, void *p2, void *p3)
     ARG_UNUSED(p2);
     ARG_UNUSED(p3);
 
-    if (dev == NULL || !device_is_ready(dev) || !device_is_ready(host_ctx.dev)) {
-        LOG_ERR("USB controller or Vendor Serial device unavailable");
-        goto failed;
+    while ((dev = device_get_binding(MODEM_UART_NAME)) == NULL || !device_is_ready(dev) || !device_is_ready(host_ctx.dev)) {
+        LOG_WRN("Waiting for USB controller or Vendor Serial device");
+        k_sleep(K_SECONDS(30));
     }
 
-    pipe = init_modem_pipe(dev);
-    if (pipe == NULL) {
-        LOG_ERR("Modem UART backend initialization failed");
-        goto failed;
+    while ((pipe = init_modem_pipe(dev)) == NULL) {
+        LOG_WRN("Modem UART backend unavailable");
+        k_sleep(K_SECONDS(30));
     }
 
-    ret = usbh_init(&host_ctx);
-    if (ret < 0 && ret != -EALREADY) {
-        LOG_ERR("USB Host init failed: %d", ret);
-        goto failed;
+    while ((ret = usbh_init(&host_ctx)) < 0 && ret != -EALREADY) {
+        LOG_WRN("USB Host init failed: %d", ret);
+        k_sleep(K_SECONDS(30));
     }
 
     while ((ret = usbh_enable(&host_ctx)) < 0 && ret != -EALREADY) {
@@ -694,16 +700,16 @@ static void modem_worker(void *p1, void *p2, void *p3)
         }
 
         LOG_INF("Modem pipe opened");
+        modem_watch = progress_start();
         run_session();
+        progress_stop(modem_watch);
+        modem_watch = -1;
         LOG_INF("Modem pipe closed");
         /* RX can stop without physical removal. Bound retry frequency
          * even if the same endpoint repeatedly fails after opening.
          */
         k_sleep(K_MSEC(MODEM_RETRY_MS));
     }
-
-failed:
-    atomic_clear(&started);
 }
 
 int modem_manager_init(void)

@@ -25,8 +25,8 @@ const char *modem_manager_status(void);
 bool modem_manager_ecm_active(void);
 void modem_manager_refresh(void);
 
-/** @brief Copy up to two active CID 1 DNS addresses in network byte order. */
-bool modem_manager_get_dns(uint32_t servers[2]);
+/** @brief Copy CID 1 DNS in network order. Return 1 if valid, 0 if absent or -EAGAIN if busy. */
+int modem_manager_get_dns(uint32_t servers[2]);
 
 /**
  * @brief Submit a manual AT command to the modem.

@@ -490,7 +490,7 @@ int config_init(void)
  *
  * @return 0 on success, negative errno on failure.
  */
-int config_get(enum config_id id, void *data, size_t size)
+static int config_snapshot(enum config_id id, void *data, size_t size, k_timeout_t timeout)
 {
     const struct config_service *service = config_find_by_id(id);
 
@@ -502,7 +502,9 @@ int config_get(enum config_id id, void *data, size_t size)
         return -EINVAL;
     }
 
-    k_mutex_lock(&config_mutex, K_FOREVER);
+    if (k_mutex_lock(&config_mutex, timeout) != 0) {
+        return -EAGAIN;
+    }
 
     memcpy(data,
            (const uint8_t *)&runtime_config + service->offset,
@@ -511,6 +513,16 @@ int config_get(enum config_id id, void *data, size_t size)
     k_mutex_unlock(&config_mutex);
 
     return 0;
+}
+
+int config_get(enum config_id id, void *data, size_t size)
+{
+    return config_snapshot(id, data, size, K_FOREVER);
+}
+
+int config_try_get(enum config_id id, void *data, size_t size)
+{
+    return config_snapshot(id, data, size, K_NO_WAIT);
 }
 
 #if defined(CONFIG_APP_CONFIG_RUNTIME)
@@ -771,9 +783,6 @@ static int config_commit(const struct config_service *descr,
 static void config_publish_event(enum config_id id)
 {
     k_event_post(&config_event, BIT(id));
-#if defined(CONFIG_APP_NETWORKING)
-    network_manager_client_changed(id);
-#endif
     if (id == CONFIG_NETWORK_POLICY) {
 #if defined(CONFIG_APP_NETWORKING)
         network_manager_refresh();

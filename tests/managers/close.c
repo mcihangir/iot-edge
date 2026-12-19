@@ -30,7 +30,7 @@ int main(void)
         int peer = accept(server, NULL, NULL);
         assert(peer >= 0);
         int stale = i % 2;
-        network_manager_prepare_tcp_close(fd, stale ? 6 : 7);
+        service_prepare_close(fd, stale ? 6 : 7);
         struct linger opt;
         socklen_t size = sizeof(opt);
         assert(getsockopt(fd, SOL_SOCKET, SO_LINGER, &opt, &size) == 0);

@@ -65,6 +65,11 @@ int main(void)
     strcpy(records[CONFIG_MQTT_CLIENT], "{\"host\":\"lab.example\"}");
     strcpy(records[CONFIG_FTP_CLIENT], "{\"username\":\"lab\"}");
     assert(!config_init());
+    struct network_config copy;
+    mock_busy=1;
+    assert(config_try_get(CONFIG_NETWORK_POLICY,&copy,sizeof(copy))==-EAGAIN);
+    mock_busy=0;
+    assert(!config_try_get(CONFIG_NETWORK_POLICY,&copy,sizeof(copy)));
     struct network_config *n = &runtime_config.network;
     assert(n->wifi.enabled && n->wifi.priority == 7 && !strcmp(n->wifi.security, "wpa2_psk"));
     assert(!strcmp(n->cellular.apn, "lab") && !strcmp(runtime_config.mqtt_client.host, "lab.example"));

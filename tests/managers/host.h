@@ -31,6 +31,9 @@ static int config_get(enum config_id id, void *out, size_t n)
 #define MAX(x,y) ((x)>(y)?(x):(y))
 #define ATOMIC_INIT(n) (n)
 #define atomic_get(p) (*(p))
+static int config_busy;
+int config_try_get(enum config_id id, void *out, size_t n) { return config_busy ? -EAGAIN : config_get(id,out,n); }
+#define atomic_dec(p) ((*(p))--)
 #define atomic_inc(p) ((void)++*(p))
 #define atomic_and(p,n) ((void)(*(p)&=(n)))
 #define atomic_or(p,n) ((void)(*(p)|=(n)))
@@ -47,7 +50,8 @@ static int atomic_set(int *p,int v){int old=*p; *p=v; return old;}
 #define K_EVENT_DEFINE(n) unsigned n
 #define K_SEM_DEFINE(n,a,b) int n
 #define k_mutex_unlock(p) ((void)(p))
-static int k_mutex_lock(int *p,int t){(void)p;(void)t;return 0;}
+static int lock_busy;
+static int k_mutex_lock(int *p,int t){(void)p;return t==K_NO_WAIT && lock_busy ? -EBUSY : 0;}
 #define k_event_wait(p,b,c,t) ((void)(t),*(p)&(b))
 #define k_event_clear(p,b) (*(p)&=~(b))
 #define k_event_wait_safe k_event_wait
@@ -137,9 +141,10 @@ enum net_dhcpv4_msg_type {NET_DHCPV4_MSG_TYPE_ACK=5};
 enum {NET_EVENT_IF_DOWN=1,NET_EVENT_IF_UP=2,NET_EVENT_IPV4_ADDR_DEL=4,
       NET_EVENT_IPV4_ADDR_ADD=8,NET_EVENT_IPV4_DHCP_BOUND=16};
 #define net_mgmt_init_event_callback(p,f,m) ((void)(p),(void)(f),(void)(m))
-#define net_mgmt_add_event_callback(p) ((void)(p))
+static int registrations, registration_error;
+#define net_mgmt_add_event_callback(p) ((void)(p), ++registrations)
 #define net_dhcpv4_init_option_callback(p,f,...) ((void)(p),(void)(f))
-#define net_dhcpv4_add_option_callback(p) 0
+#define net_dhcpv4_add_option_callback(p) registration_error
 #define net_dhcpv4_start(p) do {assert(route==(p)||route->ip.s_addr);(p)->config.dhcpv4.state=NET_DHCPV4_SELECTING;}while(0)
 #define net_dhcpv4_stop(p) do {(p)->config.dhcpv4.state=NET_DHCPV4_DISABLED;(p)->ip.s_addr=0;}while(0)
 enum dns_server_source { DNS_SOURCE_UNKNOWN, DNS_SOURCE_DHCPV4, DNS_SOURCE_MANUAL };

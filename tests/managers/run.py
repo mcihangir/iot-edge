@@ -29,8 +29,8 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([exe], check=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
 
     # Check the same close helper through Linux TCP, independently of the mock.
-    code = (root / "src/network/network_manager.c").read_text()
-    start = code.index("void network_manager_prepare_tcp_close(")
+    code = (root / "include/service_session.h").read_text()
+    start = code.index("static inline void service_prepare_close(")
     Path(tmp, "close.inc").write_text(code[start:code.index("\n}", start) + 2])
     subprocess.run(["gcc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                     "-no-pie", "-fsanitize=address,undefined", "-g",

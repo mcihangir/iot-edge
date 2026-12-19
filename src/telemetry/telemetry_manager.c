@@ -175,11 +175,16 @@ static void telemetry_report(enum telemetry_type type)
                        K_NO_WAIT);
 
     if (ret != 0) {
-        LOG_ERR("Telemetry publish failed: %d", ret);
+        static uint32_t failures;
+
+        ++failures;
+        if (failures == 1 || (failures % 100) == 0) {
+            LOG_ERR("Telemetry publish error %d, total failures %u", ret, (unsigned int)failures);
+        }
         return;
     }
 
-    LOG_INF("Telemetry published: %s", msg.payload);
+    LOG_DBG("Telemetry published: %s", msg.payload);
 }
 
 /**

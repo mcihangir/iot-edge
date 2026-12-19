@@ -19,7 +19,11 @@
 #define LOG_WRN(...)
 #define ARG_UNUSED(x) (void)(x)
 #define K_MUTEX_DEFINE(x)
-#define k_mutex_lock(...)
+#define K_NO_WAIT 0
+#define K_FOREVER -1
+static int mock_busy;
+static int mock_lock(int timeout) { return timeout==K_NO_WAIT && mock_busy ? -EBUSY : 0; }
+#define k_mutex_lock(m,t) mock_lock(t)
 #define k_mutex_unlock(...)
 #define K_EVENT_DEFINE(x) static unsigned x
 #define k_event_post(p,b) (*(p) |= (b))

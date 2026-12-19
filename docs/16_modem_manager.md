@@ -1,5 +1,7 @@
 # 16 — Modem Manager
 
+> **19 December 2026 update** — [Current service isolation, recovery and target tests](20_service_isolation.md). This update supersedes older retry, startup and service coordination examples.
+
 [Documentation](README.md) · [Network Manager](17_network_manager.md) · [Integration tests](18_automatic_ecm.md)
 
 The modem worker manages the Telit LE910C4-WWX data session on USB composition 1bc7:1033. It opens the AT pipe, checks the SIM and packet registration, reconciles CID 1 and reports whether ECM is active. Network Manager then checks carrier and IPv4 separately.

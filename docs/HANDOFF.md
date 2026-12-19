@@ -1,5 +1,7 @@
 # IoT Edge · Connectivity release candidate · 16 December 2026
 
+> **19 December 2026 update** — [Current service isolation, recovery and target tests](20_service_isolation.md). This update supersedes older retry, startup and service coordination examples.
+
 See [Wi-Fi, MQTT and FTP credentials](19_credentials.md) for the current v1 schema, shell examples, masked partial updates and verification scope.
 
 **Scope** NUCLEO-H563ZI, Telit LE910C4-WWX, USB AT and ECM, Ethernet, IPv4, MQTT and TCP. The latest board log covers ordered shutdown and predates the zero-linger change. Final hardware acceptance remains open.

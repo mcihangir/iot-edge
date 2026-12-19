@@ -19,9 +19,14 @@
 #define ZSOCK_POLLHUP POLLHUP
 #define ZSOCK_POLLNVAL POLLNVAL
 enum { MQTT_EVT_CONNACK, MQTT_EVT_DISCONNECT, MQTT_EVT_SUBACK, MQTT_EVT_PUBLISH, MQTT_EVT_PINGRESP };
+enum { MQTT_QOS_0_AT_MOST_ONCE = 0 };
+struct mqtt_suback_param {
+    uint16_t message_id;
+    struct { uint8_t *data; uint32_t len; } return_codes;
+};
 struct mqtt_evt {
     int type, result;
-    struct { struct { struct { struct { size_t len; } payload; } message; } publish; } param;
+    struct { struct { struct { struct { size_t len; } payload; } message; } publish; struct mqtt_suback_param suback; } param;
 };
 #include <string.h>
 #include "config_types.h"
@@ -43,7 +48,7 @@ static int session_error, events, reads, polls, action;
 static bool connected, valid, actual, transport_open;
 static uint32_t session_generation;
 static int prepared, aborted;
-static void network_manager_prepare_tcp_close(int fd, uint32_t gen)
+static void service_prepare_close(int fd, uint32_t gen)
 {
     assert(fd == client.transport.tcp.sock && gen == session_generation && !aborted);
     ++prepared;
@@ -59,10 +64,16 @@ static uint8_t payload_buffer[256];
 enum { ACCEPT, REJECT, IDLE, AGAIN, FAIL, LATE_REJECT, CANCEL };
 static int mqtt_input(struct mqtt_client *c);
 static int mqtt_connect(struct mqtt_client *c) { (void)c; return 0; }
-static int mqtt_readall_publish_payload(struct mqtt_client *c, uint8_t *p, size_t n)
+static int fragment;
+static int mqtt_read_publish_payload(struct mqtt_client *c, uint8_t *p, size_t n)
 {
-    (void)c; (void)p; (void)n;
-    return 0;
+    assert(c == &client && n);
+    if (fragment <= 0) {
+        return fragment;
+    }
+    assert((size_t)fragment <= n);
+    memset(p, 'x', fragment);
+    return fragment;
 }
 static bool session_valid(void) { return valid; }
 static int64_t k_uptime_get(void) { return now; }
@@ -202,5 +213,50 @@ int main(void)
     assert(client_process(500) == -EINTR);
     setup(0, IDLE);
     assert(client_connect() == -ETIMEDOUT && now == MQTT_CONNECT_TIMEOUT_MS);
+    setup(POLLIN, IDLE);
+    client_prepare(&cfg);
+    struct mqtt_evt msg = { .type = MQTT_EVT_PUBLISH };
+    msg.param.publish.message.payload.len = 6;
+    fragment = 2;
+    mqtt_event_handler(&client, &msg);
+    assert(payload_left == 4);
+    fragment = -EAGAIN;
+    assert(client_process(500) == 0 && payload_left == 4 && reads == 0);
+    fragment = 4;
+    assert(!client_process(500) && !payload_left && reads == 0);
+    assert(strcmp((char *)payload_buffer, "xxxxxx") == 0);
+    fragment = -EAGAIN;
+    mqtt_event_handler(&client, &msg);
+    events = 0;
+    now = payload_deadline - 500;
+    assert(client_process(500) == -ETIMEDOUT);
+    client_prepare(&cfg);
+    assert(!payload_left);
+    msg.param.publish.message.payload.len = sizeof(payload_buffer);
+    mqtt_event_handler(&client, &msg);
+    assert(session_error == -EMSGSIZE);
+    client_prepare(&cfg);
+    uint8_t code = 0x80;
+    struct mqtt_evt ack = { .type = MQTT_EVT_SUBACK, .param.suback = {1, {&code, 1}} };
+    mqtt_event_handler(&client, &ack);
+    assert(session_error == -EACCES && !subscribed);
+    client_prepare(&cfg);
+    code = 0;
+    ack.param.suback.message_id = 2;
+    mqtt_event_handler(&client, &ack);
+    assert(session_error == -EACCES && !subscribed);
+    client_prepare(&cfg);
+    suback_deadline = now + 500;
+    assert(client_process(500) == -ETIMEDOUT);
+    client_prepare(&cfg);
+    ack.param.suback.message_id = 1;
+    mqtt_event_handler(&client, &ack);
+    assert(subscribed && !session_error);
+    ping_deadline = now + 500;
+    assert(client_process(500) == -ETIMEDOUT);
+    struct mqtt_evt pong = { .type = MQTT_EVT_PINGRESP };
+    mqtt_event_handler(&client, &pong);
+    assert(!ping_deadline);
+    puts("PASS fragmented payload, timeout, oversize, SUBACK rejection, ID, timeout, success and PINGRESP");
     puts("PASS combined events, bounded reads, stale route, errors, timeout and HiveMQ default");
 }

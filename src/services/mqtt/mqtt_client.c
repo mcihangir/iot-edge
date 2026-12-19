@@ -25,6 +25,8 @@
 
 LOG_MODULE_REGISTER(mqtt_client, CONFIG_APP_LOG_LEVEL);
 
+#include "service_session.h"
+
 #define MQTT_THREAD_STACK_SIZE     4096
 #define MQTT_THREAD_PRIORITY       7
 
@@ -34,6 +36,9 @@ LOG_MODULE_REGISTER(mqtt_client, CONFIG_APP_LOG_LEVEL);
 
 #define MQTT_CONNECT_TIMEOUT_MS    10000
 #define MQTT_POLL_TIMEOUT_MS       500
+#define MQTT_PAYLOAD_TIMEOUT_MS    5000
+#define MQTT_SUBACK_TIMEOUT_MS     10000
+#define MQTT_SUBSCRIBE_ID          1
 #define MQTT_FINAL_INPUT_LIMIT     4
 
 /* MQTT client context */
@@ -51,6 +56,12 @@ static bool transport_open;
 static int session_error;
 static uint32_t session_generation;
 static bool reload_config;
+static size_t payload_left;
+static size_t payload_offset;
+static int64_t payload_deadline;
+static int64_t suback_deadline;
+static int64_t ping_deadline;
+static bool subscribed;
 
 static bool session_valid(void)
 {
@@ -128,17 +139,32 @@ static int broker_resolve(const struct mqtt_client_config *config)
     return 0;
 }
 
-/**
- * @brief Handle incoming MQTT events.
- *
- * @param mqtt MQTT client context.
- * @param evt MQTT event.
- */
-static void mqtt_event_handler(struct mqtt_client *mqtt,
-                               const struct mqtt_evt *evt)
+/** @brief Consume at most one available fragment. Never parse another header mid-body. */
+static int payload_step(struct mqtt_client *mqtt)
 {
-    int ret;
+    if (k_uptime_get() >= payload_deadline) {
+        return -ETIMEDOUT;
+    }
+    int ret = mqtt_read_publish_payload(mqtt, payload_buffer + payload_offset, payload_left);
 
+    if (ret == -EAGAIN || ret == -EWOULDBLOCK) {
+        return 0;
+    }
+    if (ret <= 0 || (size_t)ret > payload_left) {
+        return ret < 0 ? ret : -EIO;
+    }
+    payload_offset += (size_t)ret;
+    payload_left -= (size_t)ret;
+    if (!payload_left) {
+        payload_buffer[payload_offset] = 0;
+        LOG_DBG("MQTT payload received: %u bytes", (unsigned int)payload_offset);
+    }
+    return 0;
+}
+
+/** @brief Process MQTT callbacks on the owning worker. */
+static void mqtt_event_handler(struct mqtt_client *mqtt, const struct mqtt_evt *evt)
+{
     switch (evt->type) {
 
     case MQTT_EVT_CONNACK:
@@ -161,39 +187,40 @@ static void mqtt_event_handler(struct mqtt_client *mqtt,
         LOG_INF("MQTT disconnected: %d", evt->result);
         break;
 
-    case MQTT_EVT_SUBACK:
-        LOG_INF("MQTT SUBACK received: %d", evt->result);
+    case MQTT_EVT_SUBACK: {
+        const struct mqtt_suback_param *ack = &evt->param.suback;
+
+        if (evt->result || ack->message_id != MQTT_SUBSCRIBE_ID || ack->return_codes.len != 1 ||
+            !ack->return_codes.data || ack->return_codes.data[0] != MQTT_QOS_0_AT_MOST_ONCE) {
+            LOG_WRN("MQTT subscription rejected or malformed");
+            session_error = -EACCES;
+        } else {
+            subscribed = true;
+            suback_deadline = 0;
+            LOG_INF("MQTT SUBACK received");
+        }
         break;
+    }
 
     case MQTT_EVT_PUBLISH: {
         size_t len = evt->param.publish.message.payload.len;
 
         if (len >= sizeof(payload_buffer)) {
-            LOG_WRN("Incoming payload too large");
             session_error = -EMSGSIZE;
             break;
         }
-
-        ret = mqtt_readall_publish_payload(mqtt,
-                                          payload_buffer,
-                                          len);
-
-        if (ret < 0) {
-            LOG_ERR("Payload read failed: %d", ret);
-            session_error = ret;
-            break;
+        payload_offset = 0;
+        payload_left = len;
+        payload_buffer[0] = 0;
+        payload_deadline = k_uptime_get() + MQTT_PAYLOAD_TIMEOUT_MS;
+        if (len) {
+            session_error = payload_step(mqtt);
         }
-
-        payload_buffer[len] = '\0';
-
-        LOG_INF("MQTT received: %s",
-                (char *)payload_buffer);
-
         break;
     }
 
     case MQTT_EVT_PINGRESP:
-        LOG_DBG("MQTT PINGRESP received");
+        ping_deadline = 0;
         break;
 
     default:
@@ -242,6 +269,10 @@ static void client_prepare(const struct mqtt_client_config *config)
     connected = false;
     transport_open = false;
     session_error = 0;
+    payload_left = 0;
+    subscribed = false;
+    suback_deadline = 0;
+    ping_deadline = 0;
 }
 
 /**
@@ -263,7 +294,7 @@ static int client_subscribe(const struct mqtt_client_config *config)
     struct mqtt_subscription_list subscription = {
         .list = &topic,
         .list_count = 1,
-        .message_id = 1,
+        .message_id = MQTT_SUBSCRIBE_ID,
     };
 
     LOG_INF("Subscribing: %s", config->subscribe_topic);
@@ -335,8 +366,7 @@ static int client_publish(
             return ret;
         }
 
-        LOG_INF("MQTT published: %.*s",
-                (int)msg.len, msg.payload);
+        LOG_DBG("MQTT published: %u bytes", (unsigned int)msg.len);
     }
 
     return 0;
@@ -373,6 +403,11 @@ static int client_process(int timeout_ms)
         if (!session_valid()) {
             return -ECANCELED;
         }
+        int64_t now = k_uptime_get();
+        if ((payload_left && now >= payload_deadline) || (suback_deadline && now >= suback_deadline) ||
+            (ping_deadline && now >= ping_deadline)) {
+            return -ETIMEDOUT;
+        }
         if (fds.revents & (ZSOCK_POLLERR | ZSOCK_POLLHUP)) {
             closing = true;
         }
@@ -380,7 +415,7 @@ static int client_process(int timeout_ms)
             break;
         }
 
-        ret = mqtt_input(&client);
+        ret = payload_left ? payload_step(&client) : mqtt_input(&client);
         if (session_error) {
             return session_error;
         }
@@ -442,7 +477,7 @@ static int client_connect(void)
 static void client_abort(void)
 {
     if (transport_open) {
-        network_manager_prepare_tcp_close(client.transport.tcp.sock, session_generation);
+        service_prepare_close(client.transport.tcp.sock, session_generation);
         transport_open = false;
     }
     mqtt_abort(&client);
@@ -456,6 +491,7 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 {
     struct mqtt_client_config config;
     int ret;
+    int32_t retry_ms = 0;
 
     ARG_UNUSED(p1);
     ARG_UNUSED(p2);
@@ -499,11 +535,13 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
             continue;
         }
 
-        session_generation = network_manager_begin_attempt(CONFIG_MQTT_CLIENT);
+        session_generation = network_manager_route_acquire();
         if (!session_valid()) {
-            network_manager_end_attempt(CONFIG_MQTT_CLIENT);
+            network_manager_route_release();
+            retry_ms = 0;
             continue;
         }
+        int watch = progress_start();
         /* Resolve broker address */
         ret = broker_resolve(&config);
 
@@ -512,8 +550,7 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
         }
 
         if (!session_valid()) {
-            network_manager_end_attempt(CONFIG_MQTT_CLIENT);
-            continue;
+            goto reconnect;
         }
         /* Initialize MQTT client context */
         client_prepare(&config);
@@ -531,6 +568,11 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
         if (!session_valid()) {
             goto disconnect;
         }
+        service_keepalive(client.transport.tcp.sock);
+        const struct zsock_timeval limit = { .tv_sec = 5 };
+        if (zsock_setsockopt(client.transport.tcp.sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_SNDTIMEO, &limit, sizeof(limit)) < 0) {
+            LOG_WRN("MQTT send timeout unavailable: %d", errno);
+        }
         LOG_INF("MQTT connected");
         /* Subscribe to MQTT command topic */
         ret = client_subscribe(&config);
@@ -540,13 +582,14 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
             goto disconnect;
         }
 
-        /* Enable Zbus message reception */
-        client_flush();
-        zbus_obs_set_enable(&mqtt_subscriber, true);
+        suback_deadline = k_uptime_get() + MQTT_SUBACK_TIMEOUT_MS;
+        int64_t active_since = 0;
+        bool enabled = false;
 
         /* Active MQTT session */
         while (connected && session_valid()) {
 
+            progress_feed(watch);
             /* Process incoming MQTT packets */
             ret = client_process(MQTT_POLL_TIMEOUT_MS);
 
@@ -564,12 +607,39 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
                 break;
             }
 
+            if (client.unacked_ping > 0 && !ping_deadline) {
+                ping_deadline = k_uptime_get() + MAX(5000, (int)client.keepalive * 1000);
+            }
+            if (!subscribed) {
+                continue;
+            }
+            if (!enabled) {
+                ret = zbus_chan_claim(&outbound_data_chan, K_MSEC(MQTT_POLL_TIMEOUT_MS));
+                if (ret < 0) {
+                    break;
+                }
+                client_flush();
+                ret = zbus_obs_set_enable(&mqtt_subscriber, true);
+                zbus_chan_finish(&outbound_data_chan);
+                if (ret < 0) {
+                    break;
+                }
+                enabled = true;
+                active_since = k_uptime_get();
+            }
             /* Publish outbound Zbus messages */
             ret = client_publish(&config);
 
             if (ret < 0) {
                 break;
             }
+        }
+
+        if (enabled && k_uptime_get() - active_since >= 30000) {
+            retry_ms = 0;
+        }
+        if (ret < 0 && ret != -ECANCELED) {
+            LOG_WRN("MQTT session ended: %d", ret);
         }
 
 disconnect:
@@ -580,14 +650,20 @@ disconnect:
         /* Discard pending outbound messages */
         client_flush();
 
+        if (zbus_chan_claim(&outbound_data_chan, K_MSEC(MQTT_POLL_TIMEOUT_MS)) == 0) {
+            client_flush();
+            zbus_chan_finish(&outbound_data_chan);
+        }
         /* Close MQTT connection */
         client_abort();
 
 reconnect:
-        network_manager_end_attempt(CONFIG_MQTT_CLIENT);
+        progress_stop(watch);
+        network_manager_route_release();
         if (session_valid()) {
-            LOG_INF("MQTT reconnect in %d ms", (int)config.reconnect_interval_ms);
-            network_manager_wait_change(CONFIG_MQTT_CLIENT, session_generation, K_MSEC(config.reconnect_interval_ms));
+            service_retry(CONFIG_MQTT_CLIENT, session_generation, config.reconnect_interval_ms, &retry_ms);
+        } else {
+            retry_ms = 0;
         }
     }
 }

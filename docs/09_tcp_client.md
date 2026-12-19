@@ -1,5 +1,7 @@
 # 09 — TCP Client Service
 
+> **19 December 2026 update** — [Current service isolation, recovery and target tests](20_service_isolation.md). This update supersedes older retry, startup and service coordination examples.
+
 **Project:** IoT-Edge · Zephyr v4.3.0 · STM32 NUCLEO-H563ZI  
 **Updated:** 2026-12-06  
 **Status:** Persistent TCP client implemented with a Zbus Message Subscriber. Earlier firmware logs demonstrate connection timeout, reconnect and concurrent MQTT operation. The latest subscriber-based revision still requires target build and acceptance testing.

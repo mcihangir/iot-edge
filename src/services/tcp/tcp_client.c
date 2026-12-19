@@ -24,6 +24,8 @@
 
 LOG_MODULE_REGISTER(tcp_client, CONFIG_APP_LOG_LEVEL);
 
+#include "service_session.h"
+
 #define TCP_THREAD_STACK_SIZE  3072
 #define TCP_THREAD_PRIORITY    7
 #define TCP_POLL_TIMEOUT_MS    500
@@ -359,7 +361,7 @@ static void client_disconnect(struct tcp_session *session)
     }
 
     if (session->sock >= 0) {
-        network_manager_prepare_tcp_close(session->sock, session_generation);
+        service_prepare_close(session->sock, session_generation);
         if (zsock_close(session->sock) < 0) {
             LOG_WRN("TCP close failed: %d", errno);
         }
@@ -378,6 +380,7 @@ static void tcp_client_thread(void *p1, void *p2, void *p3)
 {
     struct tcp_client_config config;
     int ret;
+    int32_t retry_ms = 0;
 
     ARG_UNUSED(p1);
     ARG_UNUSED(p2);
@@ -415,18 +418,21 @@ static void tcp_client_thread(void *p1, void *p2, void *p3)
         if (ret != 0) {
             continue;
         }
-        session_generation = network_manager_begin_attempt(CONFIG_TCP_CLIENT);
+        session_generation = network_manager_route_acquire();
         if (client_check() < 0) {
-            network_manager_end_attempt(CONFIG_TCP_CLIENT);
+            network_manager_route_release();
+            retry_ms = 0;
             continue;
         }
 
         atomic_set(&current_state, TCP_CLIENT_STATE_CONNECTING);
         LOG_INF("Connecting to %s:%d", config.host, (int)config.port);
 
+        int watch = progress_start();
         ret = client_connect(&session, &config);
 
         if (ret == 0) {
+            service_keepalive(session.sock);
             /* Flush and enable under the channel lock so a publication
              * from the previous session cannot race with activation.
              */
@@ -442,11 +448,13 @@ static void tcp_client_thread(void *p1, void *p2, void *p3)
         if (ret == 0) {
             atomic_set(&current_state, TCP_CLIENT_STATE_CONNECTED);
             LOG_INF("TCP connected");
+            int64_t connected_at = k_uptime_get();
 
             /* Active session, analogous to MQTT's inner loop. */
             while (ret == 0) {
                 int64_t started = k_uptime_get();
 
+                progress_feed(watch);
                 ret = client_process(&session);
 
                 /* Pace only fast cycles (RX flood, writable socket, EINTR). */
@@ -456,6 +464,9 @@ static void tcp_client_thread(void *p1, void *p2, void *p3)
                 }
             }
 
+            if (k_uptime_get() - connected_at >= 30000) {
+                retry_ms = 0;
+            }
             atomic_set(&current_state, TCP_CLIENT_STATE_DISCONNECTED);
         } else {
             atomic_set(&current_state, TCP_CLIENT_STATE_ERROR);
@@ -463,22 +474,23 @@ static void tcp_client_thread(void *p1, void *p2, void *p3)
 
         /* One cleanup path for every socket, including failed prepare. */
         client_disconnect(&session);
-        network_manager_end_attempt(CONFIG_TCP_CLIENT);
+        progress_stop(watch);
+        network_manager_route_release();
 
         if (ret == -ECANCELED) {
+            retry_ms = 0;
             LOG_INF("TCP configuration changed");
             continue;
         }
         if (ret == -ENETDOWN) {
+            retry_ms = 0;
             atomic_set(&current_state, TCP_CLIENT_STATE_WAITING_NETWORK);
             LOG_INF("TCP network unavailable");
             continue;
         }
 
-        LOG_WRN("TCP ended: %d; retry in %d ms", ret,
-                (int)config.reconnect_interval_ms);
-        network_manager_wait_change(CONFIG_TCP_CLIENT, session_generation, K_MSEC(config.reconnect_interval_ms > 0 ?
-                                    config.reconnect_interval_ms : 1000));
+        LOG_WRN("TCP ended: %d", ret);
+        service_retry(CONFIG_TCP_CLIENT, session_generation, config.reconnect_interval_ms, &retry_ms);
     }
 }
 
