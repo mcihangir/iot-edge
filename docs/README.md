@@ -37,6 +37,7 @@ Older subsystem chapters and images retain historical examples from the 4.3 migr
 | [20](20_service_isolation.md) | Independent service recovery |
 | [21](21_mcuboot_sysbuild.md) | MCUboot, Sysbuild, Flash and signing |
 | [22](22_mcuboot_rollback.md) | Manual test upgrade and rollback on hardware |
+| [23](23_dfu_manager.md) | Local DFU commands and board acceptance |
 
 ## Parallel application checks
 

@@ -95,3 +95,18 @@ config APP_MODEM_MANAGER
     help
       Manage Telit LE910Cx ECM sessions and serialize manual AT commands.
       The modem worker runs independently of the application main thread.
+
+
+config APP_DFU_MANAGER
+    bool "Enable application firmware update control"
+    depends on BOOTLOADER_MCUBOOT && MCUBOOT_BOOTLOADER_MODE_SWAP_USING_OFFSET
+    depends on MCUBOOT_IMG_MANAGER && REBOOT
+    help
+      Inspect the two slots, request a trial and confirm a running image.
+      The caller provides a completed image in the secondary slot.
+
+config APP_DFU_SHELL
+    bool "Enable local DFU commands"
+    depends on APP_DFU_MANAGER && SHELL
+    help
+      Expose update controls on trusted development consoles.

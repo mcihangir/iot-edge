@@ -10,7 +10,7 @@ IoT-Edge is a modular embedded connectivity platform and a practical Zephyr lear
 
 ### Firmware startup
 
-On reset MCUboot checks the image and swap state before entering the Zephyr application in Slot 0. Sysbuild produces both images. The application restores its separate Settings/NVS records. The [build profile](21_mcuboot_sysbuild.md) and [hardware trial](22_mcuboot_rollback.md) cover this path. A firmware update manager and remote transport are future work.
+On reset MCUboot checks the image and swap state before entering the Zephyr application in Slot 0. Sysbuild produces both images. The application restores its separate Settings/NVS records. The [build profile](21_mcuboot_sysbuild.md) and [hardware trial](22_mcuboot_rollback.md) cover this path. The [DFU Manager](23_dfu_manager.md) controls staged upgrades from the local shell. Remote transport remains future work.
 
 ## 2. Current architecture
 

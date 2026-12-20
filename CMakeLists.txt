@@ -223,3 +223,7 @@ target_sources_ifdef(CONFIG_APP_MQTT_CLIENT
 # ============================================================
 
 # Future FTP client support.
+
+# Firmware update control and optional serial commands
+target_sources_ifdef(CONFIG_APP_DFU_MANAGER app PRIVATE src/dfu/dfu_manager.c)
+target_sources_ifdef(CONFIG_APP_DFU_SHELL app PRIVATE src/shell/shell_dfu.c)
