@@ -4,6 +4,7 @@ All SVG/PNG assets in the 6 December source archive are retained byte-for-byte. 
 
 | Folder | Content |
 |---|---|
+| `mcuboot/` | [Flash layout](mcuboot/layout.svg) · [Test and revert](mcuboot/rollback.svg) · Editable DOT sources alongside the SVGs |
 | `architecture/` | Original target system diagrams and historical roadmap |
 | `networking/` | Ethernet hardware, Devicetree, network stack, DHCP |
 | `logging/` | Logging architecture, filtering, deferred processing |

@@ -1,5 +1,7 @@
 # IoT Edge
 
+> **20 December 2026 · MCUboot v2.5.0** — [Build and initial flash](docs/21_mcuboot_sysbuild.md) · [Board test and rollback](docs/22_mcuboot_rollback.md). The last observed running image was v0.1.0 after the successful v0.2.0 trial. Keep Sysbuild enabled in Workbench and use `build/primary`.
+
 Zephyr application for STM32 NUCLEO-H563ZI and Telit LE910C4-WWX. The application selects between wired Ethernet and USB CDC-ECM. The modem worker owns AT transactions and manages CID 1. TCP and MQTT keep their threads and rebuild sockets after route changes.
 
 ## Install and verify
@@ -8,10 +10,10 @@ Start with [release notes and acceptance criteria](docs/HANDOFF.md). For the exi
 
 ```powershell
 python patches/dependency_patches.py verify ../..
-west build -p always -b nucleo_h563zi -d build .
+west build -p always -b nucleo_h563zi --sysbuild -d build/primary .
 ```
 
-For new dependency checkouts read the [patch instructions](patches/README.md) first. The archive contains application sources and dependency patches. The SDK and upstream repositories are separate. The historical `usb-lifecycle-analysis/` directory contains reference snapshots excluded from the build. Never copy those files over the live drivers.
+For new dependency checkouts read the [patch instructions](patches/README.md) first. The complete repository includes application sources and dependency patches. The SDK and upstream repositories are separate. The historical `usb-lifecycle-analysis/` directory contains reference snapshots excluded from the build. Never copy those files over the live drivers.
 
 ## Configuration update
 

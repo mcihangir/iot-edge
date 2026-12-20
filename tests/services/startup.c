@@ -4,11 +4,21 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
+#include "system_info.h"
 typedef int k_timeout_t;
 #define LOG_MODULE_REGISTER(...)
-#define LOG_INF(...)
+static char first_log[96];
+#define LOG_INF(...) do { if (!first_log[0]) snprintf(first_log, sizeof(first_log), __VA_ARGS__); } while (0)
 #define LOG_ERR(...)
 static unsigned attempts, started;
+
+const struct system_info *system_info_get(void)
+{
+    static const struct system_info info = { .app_version = "7.8.9-rc1" };
+    return &info;
+}
+
 static int config_init(void) {return 0;}
 static int network_manager_init(void) {++attempts; return -ENOMEM;}
 static int app_http_server_init(void) {return -EIO;}
@@ -28,5 +38,7 @@ static int task_wdt_init(const struct device *d) {assert(!d); return 0;}
 int main(void)
 {
     assert(!firmware_start() && started==31 && attempts==1);
+    assert(strcmp(first_log, "IoT-Edge v7.8.9-rc1 application started") == 0);
+    puts("PASS startup reports the application version from system info");
     puts("PASS main returns after one request despite network scheduling, HTTP and PWM errors");
 }

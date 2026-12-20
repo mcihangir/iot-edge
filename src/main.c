@@ -17,6 +17,7 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/task_wdt/task_wdt.h>
 #endif
+#include "system_info.h"
 #include "config_manager.h"
 #include "telemetry_manager.h"
 #include "app_io.h"
@@ -41,7 +42,7 @@ int main(void)
 {
     int ret;
 
-    LOG_INF("IoT-Edge v0.0 application started");
+    LOG_INF("IoT-Edge v%s application started", system_info_get()->app_version);
 
     ret = config_init();
     if (ret < 0) {

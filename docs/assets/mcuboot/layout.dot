@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+digraph layout {
+ graph [bgcolor="white",pad=0.18]
+ node [shape=plain,fontname="DejaVu Sans",fontsize=12,fontcolor="#133048"]
+ map [label=<
+ <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="2" CELLPADDING="10">
+ <TR><TD BGCOLOR="#122E46" COLSPAN="3"><FONT COLOR="white" POINT-SIZE="16"><B>NUCLEO-H563ZI   /   2 MiB internal Flash</B></FONT></TD></TR>
+ <TR><TD BGCOLOR="#DFE7EE"><B>Start address</B></TD><TD BGCOLOR="#DFE7EE"><B>Partition and contents</B></TD><TD BGCOLOR="#DFE7EE"><B>Capacity</B></TD></TR>
+ <TR><TD BGCOLOR="#C8E2F7">0x08000000</TD><TD ALIGN="LEFT" BGCOLOR="#C8E2F7"><B>MCUboot</B>   /   RSA-2048</TD><TD BGCOLOR="#C8E2F7">64 KiB</TD></TR>
+ <TR><TD BGCOLOR="#C0EADC">0x08010000</TD><TD ALIGN="LEFT" BGCOLOR="#C0EADC"><B>Slot 0</B>   /   Signed image header</TD><TD BGCOLOR="#C0EADC" ROWSPAN="2">960 KiB</TD></TR>
+ <TR><TD BGCOLOR="#E1F6EE">0x08010400</TD><TD ALIGN="LEFT" BGCOLOR="#E1F6EE">Application vector table</TD></TR>
+ <TR><TD BGCOLOR="#DADFF8">0x08100000</TD><TD ALIGN="LEFT" BGCOLOR="#DADFF8"><B>Slot 1</B>   /   8 KiB swap sector</TD><TD BGCOLOR="#DADFF8" ROWSPAN="3">960 KiB</TD></TR>
+ <TR><TD BGCOLOR="#EEF0FD">0x08102000</TD><TD ALIGN="LEFT" BGCOLOR="#EEF0FD">Incoming signed BIN</TD></TR>
+ <TR><TD BGCOLOR="#EEF0FD">0x081EFFF0</TD><TD ALIGN="LEFT" BGCOLOR="#EEF0FD">Trailer magic   /   16 bytes</TD></TR>
+ <TR><TD BGCOLOR="#FFE5B4">0x081F0000</TD><TD ALIGN="LEFT" BGCOLOR="#FFE5B4"><B>NVS</B>   /   Persistent settings</TD><TD BGCOLOR="#FFE5B4">64 KiB</TD></TR>
+ </TABLE>>]
+}

@@ -33,6 +33,10 @@ Older subsystem chapters and images retain historical examples from the 4.3 migr
 | [16](16_modem_manager.md) | Modem Manager, SIM, registration, AT transactions and ECM activation |
 | [17](17_network_manager.md) | Network Manager, DHCP, DNS, route selection and client lifetime |
 | [18](18_automatic_ecm.md) | Automatic ECM, route changes and test plan |
+| [19](19_credentials.md) | Wi-Fi profiles and service credentials |
+| [20](20_service_isolation.md) | Independent service recovery |
+| [21](21_mcuboot_sysbuild.md) | MCUboot, Sysbuild, Flash and signing |
+| [22](22_mcuboot_rollback.md) | Manual test upgrade and rollback on hardware |
 
 ## Parallel application checks
 

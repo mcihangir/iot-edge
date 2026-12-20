@@ -1,0 +1,14 @@
+diff --git a/west.yml b/west.yml
+--- a/west.yml
++++ b/west.yml
+@@ -12,9 +12,10 @@
+           - cmsis_6
+           - percepio
+           - picolibc
+           - mcuboot
+           - trusted-firmware-m
+           - segger
+           - mbedtls
++          - tf-psa-crypto
+           - hal_stm32
+       revision: v4.5.0

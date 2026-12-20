@@ -8,6 +8,10 @@
 
 IoT-Edge is a modular embedded connectivity platform and a practical Zephyr learning project. It acquires device data, publishes telemetry and exposes a local web configuration interface. The current baseline includes onboard Ethernet and USB CDC-ECM over IPv4, a persistent configuration manager (RAM snapshots and Settings/NVS), HTTP server, MQTT client and persistent TCP client. Keep hardware acquisition, data representation, configuration and transport independent. See [documentation index](README.md) for source provenance and test scope.
 
+### Firmware startup
+
+On reset MCUboot checks the image and swap state before entering the Zephyr application in Slot 0. Sysbuild produces both images. The application restores its separate Settings/NVS records. The [build profile](21_mcuboot_sysbuild.md) and [hardware trial](22_mcuboot_rollback.md) cover this path. A firmware update manager and remote transport are future work.
+
 ## 2. Current architecture
 
 ```mermaid

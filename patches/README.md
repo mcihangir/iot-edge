@@ -1,5 +1,7 @@
 # IoT-Edge dependency restore kit · 16 December 2026
 
+> **20 December 2026 · MCUboot** — [TF-PSA-Crypto and workspace setup](mcuboot/README.md) covers the separate manifest patch. The USB/HAL verifier checks only the original 14 patches.
+
 NUCLEO-H563ZI · Telit LE910C4-WWX · native Zephyr Ethernet over USB CDC-ECM · USB Vendor Serial for AT.
 
 **Scope.** This directory contains the dependency changes identified in the supplied snapshots. The application repository must separately retain its version of `modem_manager.c`, `at_client.c`, shell integration, config and `prj.conf`. There is no DNS workaround, automatic host reset or new route policy here. Keep the directory as a unit. Do not concatenate these patches or apply the HAL files under Zephyr.

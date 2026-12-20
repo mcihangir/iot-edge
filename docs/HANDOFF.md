@@ -1,23 +1,25 @@
 # IoT Edge · Connectivity release candidate · 16 December 2026
 
+> **20 December 2026 · MCUboot v2.5.0** — [Build and initial flash](21_mcuboot_sysbuild.md) · [Board test and rollback](22_mcuboot_rollback.md). The last observed running image was v0.1.0 after the successful v0.2.0 trial. Keep Sysbuild enabled in Workbench and use `build/primary`.
+
 > **19 December 2026 update** — [Current service isolation, recovery and target tests](20_service_isolation.md). This update supersedes older retry, startup and service coordination examples.
 
 See [Wi-Fi, MQTT and FTP credentials](19_credentials.md) for the current v1 schema, shell examples, masked partial updates and verification scope.
 
-**Scope** NUCLEO-H563ZI, Telit LE910C4-WWX, USB AT and ECM, Ethernet, IPv4, MQTT and TCP. The latest board log covers ordered shutdown and predates the zero-linger change. Final hardware acceptance remains open.
+**Scope** NUCLEO-H563ZI, Telit LE910C4-WWX, USB AT and ECM, Ethernet, IPv4, MQTT and TCP. The earlier connectivity log covers ordered shutdown and predates the zero-linger change. Final hardware acceptance remains open.
 
 ## Updating an existing application
 
-1. Keep a copy of local edits and inspect the Git diff. The changes archive is cumulative from the clean HiveMQ MQTT release. It also applies over the following route-switch release. An older application needs the full source tree.
-2. Merge the archive's `iot-edge` directory into `applications/iot-edge`. Keep the local `.git` and your dependency repositories. The full archive already contains documentation, diagrams, tests and the patch kit. Do not stack prior ZIPs on top.
+1. Preserve local edits and use the existing feature/mcuboot-sysbuild checkout. This documentation update assumes the working application, sysbuild.conf and startup version change are already present.
+2. Merge the contents directly into applications/iot-edge. Keep the existing .git and dependency repositories. The separate [manifest patch](../patches/mcuboot/README.md) is already reflected in the tested workspace.
 3. In the active Zephyr shell, run the read-only check and build from the application directory.
 
 ```powershell
 python patches/dependency_patches.py verify ../..
-west build -p always -b nucleo_h563zi -d build .
+west build -p always -b nucleo_h563zi --sysbuild -d build/primary .
 ```
 
-A mismatch identifies a source difference for review. Do not force-reset your dependencies or replay patches over the working board setup. For clean checkouts see the [patch guide](../patches/README.md). Use the existing board runner to flash the resulting firmware. Retain the ELF, generated configuration and UART log together.
+A mismatch identifies a source difference for review. Do not force-reset your dependencies or replay patches over the working board setup. For clean checkouts see the [patch guide](../patches/README.md). Use Play for a full installation only. Follow chapter 22 for a secondary-slot test. Retain the ELF, generated configuration and UART log together.
 
 ## Delivered behavior
 
@@ -35,7 +37,7 @@ A mismatch identifies a source difference for review. Do not force-reset your de
 | Configuration | Node form tests and separate host checks of JSON, legacy restore, shell, HTTP request fragments, validation, rollback, masking and field sizes. Browser automation was unavailable. |
 | Patch evidence | 14 checksums and patch syntax, 11 reconstructed Zephyr target files and one HAL file match the manifest. See [dependency evidence](../patches/HANDOFF.md). |
 | Earlier board logs | HiveMQ subscription completed 406 ms after initial READY and 427 ms after modem reattachment in the 15 December capture. The 16 December capture showed 621 ms from Ethernet READY to SUBACK and 16 stale gateway errors on interface 2. The subsequent ordered-close test completed Ethernet to ECM to Ethernet with three SUBACKs but still logged eight old-interface gateway errors. The packet flags were not captured. |
-| Open items | No complete Zephyr SDK build, board flash or live broker test of this candidate in the packaging environment. The private TCP endpoint previously timed out. Device publish logs alone do not establish subscriber delivery. |
+| Open items | The MCUboot board test covers boot and NVS restore. Live broker delivery remains open. The private TCP endpoint previously timed out. Device publish logs alone do not establish subscriber delivery. |
 
 ## Board acceptance
 
