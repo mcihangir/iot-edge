@@ -16,12 +16,13 @@ config APP_LOG_LEVEL
       3: Info
       4: Debug
 
-config APP_PWM_LED
-    bool "Enable application PWM LED"
+config BOARD_PWM_RAMP
+    bool "Enable the board PWM ramp demonstration"
     depends on PWM
     default n
     help
-      Enable PWM brightness control for the green LED.
+      Sweep PWM output 1 from 0 to 100 percent and back. Disable this
+      example to let another module own the output.
 
 config APP_NETWORKING
     bool "Enable application networking"
@@ -101,9 +102,10 @@ config APP_DFU_MANAGER
     bool "Enable application firmware update control"
     depends on BOOTLOADER_MCUBOOT && MCUBOOT_BOOTLOADER_MODE_SWAP_USING_OFFSET
     depends on MCUBOOT_IMG_MANAGER && REBOOT
+    depends on SETTINGS || !APP_MQTT_CLIENT
     help
       Inspect the two slots, request a trial and confirm a running image.
-      The caller provides a completed image in the secondary slot.
+      Support local staging and on-demand full downloads with MQTT.
 
 config APP_DFU_SHELL
     bool "Enable local DFU commands"

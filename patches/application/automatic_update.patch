@@ -1,0 +1,1723 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index dc00276..f6fb349 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -225,6 +225,7 @@ if(CONFIG_APP_MQTT_CLIENT AND CONFIG_APP_DFU_MANAGER)
+         src/services/http/http_client.c
+         src/services/ftp/ftp_client.c
+         src/dfu/firmware_update.c
++        src/dfu/trial.c
+         src/dfu/image_hash.c
+         src/dfu/staging.c
+     )
+diff --git a/Kconfig b/Kconfig
+index 63f76d7..96ab4ae 100644
+--- a/Kconfig
++++ b/Kconfig
+@@ -102,6 +102,7 @@ config APP_DFU_MANAGER
+     bool "Enable application firmware update control"
+     depends on BOOTLOADER_MCUBOOT && MCUBOOT_BOOTLOADER_MODE_SWAP_USING_OFFSET
+     depends on MCUBOOT_IMG_MANAGER && REBOOT
++    depends on SETTINGS || !APP_MQTT_CLIENT
+     help
+       Inspect the two slots, request a trial and confirm a running image.
+       Support local staging and on-demand full downloads with MQTT.
+diff --git a/README.md b/README.md
+index fcebcc9..ba2a8fc 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # IoT Edge
+ 
+-[Full firmware downloads over HTTP and FTP](docs/26_firmware_update.md)
++[0.4.0 · automatic HTTP and FTP firmware updates, migration and rollback](docs/26_firmware_update.md)
+ 
+ > [Digital I/O and PWM](docs/25_peripherals.md) · Board behavior lives in `src/board_demo.c`. Run a pristine build after moving the source.
+ 
+diff --git a/VERSION b/VERSION
+index 2482ca6..a3748d9 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1,5 +1,5 @@
+ VERSION_MAJOR = 0
+-VERSION_MINOR = 3
++VERSION_MINOR = 4
+ PATCHLEVEL = 0
+ VERSION_TWEAK = 0
+ EXTRAVERSION =
+\ No newline at end of file
+diff --git a/docs/00_system_architecture.md b/docs/00_system_architecture.md
+index 7ee1032..9a7c6bf 100644
+--- a/docs/00_system_architecture.md
++++ b/docs/00_system_architecture.md
+@@ -10,7 +10,7 @@ IoT-Edge is a modular embedded connectivity platform and a practical Zephyr lear
+ 
+ ### Firmware startup
+ 
+-On reset MCUboot checks the image and swap state before entering the Zephyr application in Slot 0. Sysbuild produces both images. The application restores its separate Settings/NVS records. The [build profile](21_mcuboot_sysbuild.md) and [hardware trial](22_mcuboot_rollback.md) cover this path. The [DFU Manager](23_dfu_manager.md) controls staged upgrades. The [Command Manager](24_command_manager.md) accepts JSON over MQTT. One command worker dispatches requests. Only the MQTT worker publishes replies. The [firmware update worker](26_firmware_update.md) streams HTTP or FTP files to Slot 1.
++On reset MCUboot checks the image and swap state before entering the Zephyr application in Slot 0. Sysbuild produces both images. The application restores its separate Settings/NVS records. The [build profile](21_mcuboot_sysbuild.md) and [hardware trial](22_mcuboot_rollback.md) cover this path. The [DFU Manager](23_dfu_manager.md) controls staged upgrades. The [Command Manager](24_command_manager.md) accepts JSON over MQTT. One command worker dispatches requests. Only the MQTT worker publishes replies. The [firmware update worker](26_firmware_update.md) streams HTTP or FTP files to Slot 1 and supervises automatic trials on the same worker.
+ 
+ ## 2. Current architecture
+ 
+@@ -158,7 +158,7 @@ The embedded browser assets are generated into gzip include files at build time.
+ | 8 | Command Manager | Implemented, target verification pending |
+ | 9 | SMF / UART DMA | Planned learning topics |
+ | 10 | USB Host and multiple interfaces | Ethernet and cellular implemented. Wi-Fi policy only |
+-| 11 | Security, watchdog, diagnostics, FOTA | Planned |
++| 11 | Security, watchdog, diagnostics, FOTA | Automatic full FOTA in source. Field hardening pending |
+ 
+ See [TCP Client](09_tcp_client.md) for the implemented lifecycle and [JSON Schema](08_json_schema.md) for the shared model refactoring. See [Modem Manager](16_modem_manager.md) and [Network Manager](17_network_manager.md) for current behavior. Finish outstanding persistence acceptance checks separately. Factory reset is deferred by project decision.
+ 
+diff --git a/docs/07_mqtt_service.md b/docs/07_mqtt_service.md
+index 6f455e2..1d0a860 100644
+--- a/docs/07_mqtt_service.md
++++ b/docs/07_mqtt_service.md
+@@ -2,6 +2,10 @@
+ 
+ [Full firmware downloads over HTTP and FTP](26_firmware_update.md)
+ 
++The subscribed MQTT loop provides a session heartbeat to update supervision.
++The response mailbox carries the final boot outcome after reconnect. A change of
++broker, port, user, client ID or command topic prevents replay to that route.
++
+ **Project:** IoT-Edge · Zephyr v4.5.0 (includes earlier v4.3.0 examples) · STM32 NUCLEO-H563ZI  
+ **Updated:** 2026-12-14  
+ **Status:** DNS, MQTT connection, subscription acknowledgement and outbound telemetry demonstrated on target. Inbound application commands and active-session configuration updates are not yet verified.
+diff --git a/docs/23_dfu_manager.md b/docs/23_dfu_manager.md
+index 75e57ba..756e240 100644
+--- a/docs/23_dfu_manager.md
++++ b/docs/23_dfu_manager.md
+@@ -17,7 +17,7 @@ The [Command Manager](24_command_manager.md) supports a completed, manually
+ staged image through the source slot1 selector. The [update worker](26_firmware_update.md)
+ holds the same DFU guard across downloads, retries and TEST readback. During that time
+ status, test, confirm and reboot return busy. A confirmed primary and NONE are
+-required before staging. Never stage over a trial rollback image. Confirmation stays local.
++required before staging. Never stage over a trial rollback image. Manual staging uses local confirmation. Full downloads use [automatic health checks](26_firmware_update.md#automatic-trial).
+ 
+ ![MCUboot trial and rollback](assets/mcuboot/rollback.svg)
+ 
+@@ -30,6 +30,11 @@ required before staging. Never stage over a trial rollback image. Confirmation s
+ | dfu confirm | Accepts a running unconfirmed REVERT trial with good primary magic and copy_done set. Checks readback. Already confirmed is a no-op. |
+ | dfu reboot | Immediate cold reset. Every service stops. No trailer writes or automatic confirmation. |
+ 
++The status reader first checks four magic bytes at the offset selected by Zephyr.
++If they are absent with NONE, it prints "no staged image at update offset".
++A physical read failure still prints its error number. During REVERT the old image
++can start one sector earlier. Missing candidate magic never authorizes a TEST request.
++
+ Slot 1 can contain the previous image. A readable header does not prove package completeness,
+ signature validity or freshness. Sizes are payload bytes. Zephyr handles the variable Slot 1
+ offset in boot_read_bank_header. A false confirmation result may also indicate a read error.
+@@ -49,7 +54,7 @@ write may already have changed the next boot action. MCUboot validates images at
+ 2. Inspect RAM, flash and warnings. Verify the application .config has APP_DFU_MANAGER,
+    APP_DFU_SHELL, MCUBOOT_IMG_MANAGER and MCUBOOT_BOOTLOADER_MODE_SWAP_USING_OFFSET
+    enabled and MCUBOOT_BOOT_MAX_ALIGN=16 matching the loader. Follow [21](21_mcuboot_sysbuild.md)
+-   to install the new baseline containing these commands. The archive preserves VERSION.
++   to install the new baseline containing these commands. The automatic update release sets VERSION to 0.4.0.
+ 3. Run dfu status. Record the baseline version and NONE. Verify normal configuration,
+    USB, network, MQTT and TCP behavior. Check shell stack headroom under load.
+ 4. Build a distinguishable newer version with the same commands. Follow [22](22_mcuboot_rollback.md)
+diff --git a/docs/24_command_manager.md b/docs/24_command_manager.md
+index c883418..02ea309 100644
+--- a/docs/24_command_manager.md
++++ b/docs/24_command_manager.md
+@@ -100,7 +100,7 @@ On failure, inspect state before retrying. Never overwrite the rollback image.
+ ~~~
+ 
+ See [full firmware downloads](26_firmware_update.md) for FTP, status, limits and
+-test procedures. The first reply acknowledges queueing. Wait for ready before reboot.
++test procedures. The first reply acknowledges queueing. Full updates reboot automatically and report a subsequent boot outcome using the same id.
+ Only the most recent update snapshot can cross a reconnect to the same route.
+ 
+ ### Restart
+@@ -116,7 +116,7 @@ Only the most recent update snapshot can cross a reconnect to the same route.
+ The existing DFU reboot function runs only after the MQTT library accepts the local
+ publish and the session still passes validation. QoS 0 does not guarantee delivery.
+ A busy DFU guard may still prevent reset. Check the UART log and running version.
+-An unconfirmed trial may revert. Use dfu confirm locally after health checks.
++An unconfirmed trial may revert. Local trials require dfu confirm. Managed trials run the automatic health supervisor.
+ 
+ ## Message contract
+ 
+diff --git a/docs/26_firmware_update.md b/docs/26_firmware_update.md
+index f7c2fa5..f7e2344 100644
+--- a/docs/26_firmware_update.md
++++ b/docs/26_firmware_update.md
+@@ -1,4 +1,4 @@
+-# 26. Full firmware download and trial boot
++# 26. Automatic full firmware update and trial boot
+ 
+ NUCLEO-H563ZI · MCUboot swap using offset · full RSA-2048 signed images
+ 
+@@ -15,12 +15,12 @@ version policy before field use.
+ 
+ ## Apply and build
+ 
+-For the current flat layout with src/board_demo.c, extract changes.zip into the
+-application root and merge directories. Leave local build products out of the
+-archive. The two application patches are alternatives for source control users.
+-Apply only firmware_update.patch on the previous flat Command Manager tree, or
+-only command_manager.patch on clean c580fbd for all changes since that commit.
+-Skip both patches after extracting the overlay. No dependency patch changed.
++This overlay targets the previous HTTP/FTP release with src/board_demo.c.
++Extract it into the application root, preserving paths. Do not also apply patches.
++For Git users the patches are mutually exclusive alternatives under patches/application.
++Use automatic_update.patch on that HTTP/FTP release, firmware_update.patch on the earlier
++flat Command Manager release, or command_manager.patch on clean c580fbd. The dependency
++patches are unchanged. VERSION now identifies 0.4.0.
+ 
+ ~~~powershell
+ python patches/dependency_patches.py verify ../..
+@@ -29,8 +29,16 @@ python tools/check_mcuboot.py build/primary
+ ~~~
+ 
+ Check the map, free RAM, update stack watermark and flash geometry on the target.
+-Install a build containing the downloader through your existing development process
+-first. Build the next version with the same board layout and signing key. Publish
++For the initial 0.3.0 to 0.4.0 migration, use the existing download command with
++the 0.4.0 file. The old downloader still reports ready. Check TEST, issue
++`{"id":15,"cmd":"system.reboot"}`, check the new version and run local
++`dfu confirm` once after validating startup. The old build does not create an
++automatic trial ticket. Alternatively install 0.4.0 using the normal development
++procedure. Check for confirmed 0.4.0 and NONE before the automatic test.
++
++For the first automatic trial change PATCHLEVEL in VERSION from 0 to 1 and
++rebuild with the same board layout and signing key. Keep 0.4.0 running while
++serving 0.4.1. Check the signed image version, including any signing overrides. Publish
+ only the unpadded application image from build/primary/iot-edge/zephyr/zephyr.signed.bin.
+ Do not publish a merged HEX, ELF, unsigned BIN, MCUboot image or private key.
+ 
+@@ -80,7 +88,8 @@ separate trusted manual staging path. Never use it to recover a failed transfer.
+ ~~~json
+ {"id":14,"cmd":"firmware.update","result":0,"status":"accepted"}
+ {"id":14,"cmd":"firmware.update","status":"downloading","progress":50,"result":0,"http":200}
+-{"id":14,"cmd":"firmware.update","status":"ready","progress":100,"result":0,"http":200}
++{"id":14,"cmd":"firmware.update","status":"rebooting","progress":100,"result":0,"http":200}
++{"id":14,"cmd":"firmware.update","status":"confirmed","result":0}
+ ~~~
+ 
+ Each line is a separate message. A missing file ends with a failure such as
+@@ -101,7 +110,10 @@ This is local queue acceptance. QoS 0 delivery is best effort.
+ | downloading | Report ten percent milestones, reset progress on retry. |
+ | retry | Release sockets, flash handle and route. Restart at byte zero after 5 s then 15 s. |
+ | verifying | Recompute SHA-256 from the withheld header and flash. Check TLVs. |
+-| ready | TEST read back. Wait for a separate reboot. No worker resources held except static memory. |
++| rebooting | TEST read back. Allow 2 s for MQTT, then recheck TEST and reset automatically. |
++| confirmed | Matching image confirmed and NONE observed. |
++| rolled_back | Prior image running after a recorded trial. |
++| not_applied | Pending target absent without an observed trial, for example after boot rejection or interruption. |
+ | failed | Release DFU. Inspect dfu status after any error while writing TEST metadata. |
+ | Concurrent update or reset | Busy while the guard is held. A pending trial also blocks staging. |
+ | MQTT disconnect | Continue if the transfer route survives. Coalesce snapshots and replay the latest on the same host, port, user, client and topic after SUBACK. |
+@@ -123,8 +135,7 @@ The MQTT owner sends replies from a two-entry queue plus a latest-state mailbox.
+ Short phases may be skipped. The total RAM increase includes the stack, buffers,
+ mailbox, route identity, kernel objects and library overhead. Measure on the board.
+ 
+-The private DFU guard spans acceptance through terminal notification. Slot 0 and
+-NVS are outside the writer. The writer requires a confirmed primary, NONE, a
++The private DFU guard spans acceptance through terminal notification. The image writer never addresses Slot 0 or NVS. Settings stores a small transaction separately. The writer requires a confirmed primary, NONE, a
+ 960 KiB secondary and an 8192-byte image offset. It reserves the last three
+ 8 KiB sectors, leaving 950272 bytes for the signed file starting at 0x08102000.
+ It rejects wrong magic, header size other than 0x400, nonzero image flags and
+@@ -133,17 +144,49 @@ the trailer and scratch sector, then erases image sectors on demand. Each 256-by
+ block is written in 16-byte units with readback. The first 16 bytes remain in RAM
+ until the complete file passes exact TLV length, SHA-256 and RSA-2048 TLV presence
+ checks. The hash covers header, payload and any protected TLVs. Signature
+-authentication occurs in MCUboot on reboot. A ready event does not guarantee boot.
+-A signed older image is possible without an anti-rollback policy.
++authentication occurs in MCUboot after reset. A damaged signature can still cause
++a reboot and subsequent boot rejection.
++
++## Automatic trial
++
++Only URL downloads with type full use the automatic path. Before erasing the
++first page, compare the MCUboot major, minor, revision and build number in order.
++Equal returns -EALREADY and older returns -EPERM. This application check is
++independent of any production bootloader anti-rollback counter. The trusted manual
++source slot1 and dfu test paths stay manual.
++
++After verifying the file, save and read back fota/pending in Settings/NVS.
++It contains a format number, request id, route tag, target version, payload size
++and a trial-seen flag. No user configuration was added. Failure to persist the
++request prevents TEST. The worker holds DFU until reset. A local reply or
++network delivery cannot hold up the 2 s grace period.
++
++On the next boot the same update thread checks the record and primary version
++and size against the running image. Automatic confirmation requires all of these
++
++- A pending record, an unconfirmed primary and REVERT.
++- Startup completed, configuration initialized and digital I/O initialization successful.
++- At least 30 seconds of uptime and 10 seconds on one subscribed command session
++  with fresh heartbeats (age at most 3 seconds). A reconnect restarts the interval.
++- Matching broker, port, user, client id and command topic, compared using a
++  non-secret 32-bit route tag. This correlation check provides no authentication.
++
++The optional TCP peer, modem and HTTP dashboard are excluded. An unavailable
++broker can cause rollback even for a working image. If health fails or uptime
++reaches 120 seconds without meeting the checks, reset only if REVERT is still
++pending. MCUboot then restores the previous image. A completely hung CPU needs
++an external reset or an independent watchdog. The worker cannot recover a hard hang.
++An unmarked trial stays manual. In the exceptional case of storage read failure
++during an unconfirmed trial the supervisor requests rollback. A local operator
++can still intervene through the trusted DFU console.
++
++A successful confirmation is read back. A boot after power loss between confirmation
++and record deletion recognizes the matching confirmed version. The result is moved
++to RAM and the persistent entry removed. The next matching MQTT session receives
++the outcome on the same response topic. Delivery is best effort. A further reset
++before publishing can lose it. The previous firmware must also implement this
++record format to report rollback. No additional thread or MQTT subscription is used.
+ 
+-After ready inspect dfu status and expect TEST. Send separately
+-
+-~~~json
+-{"id":16,"cmd":"system.reboot"}
+-~~~
+-
+-Check the version and REVERT state on the trial. Run local health checks and use
+-dfu confirm to keep it. To test rollback leave the trial unconfirmed and reboot.
+ See [trial and rollback](22_mcuboot_rollback.md).
+ 
+ ## Verification scope
+@@ -151,9 +194,13 @@ See [trial and rollback](22_mcuboot_rollback.md).
+ On Linux run python tests/update/run.py with GCC, Python cryptography and sanitizer
+ support. It serves a generated test image signed with an ephemeral RSA key and checks
+ the downloaded bytes against the source. To substitute a real application for success
+-cases set IOT_EDGE_SIGNED_BIN to its local path. The 25 cases use real loopback TCP,
++cases set IOT_EDGE_SIGNED_BIN to its local path. The 28 transfer cases use real loopback TCP,
+ controlled HTTP and FTP peers, simulated network events, time, flash and boot state.
+-The host also checks SHA-256 for 129 input lengths against Python hashlib.
++Twelve additional simulated boot cases exercise normal and late subscription,
++session replacement, unavailable broker, I/O failure, wrong route, confirmation
++write failure, mismatched target, rejected image, damaged record, manual trial
++and interrupted post-confirmation cleanup. Run without the optional binary to
++execute those fixture-specific cases. The host also checks SHA-256 for 129 input lengths against Python hashlib.
+ Run tests/command, tests/mqtt and tests/dfu separately for JSON, mailbox and guard behavior.
+ 
+ Target acceptance still requires a Zephyr build and hardware. Start with a 404,
+diff --git a/docs/HANDOFF.md b/docs/HANDOFF.md
+index 9686d25..0097185 100644
+--- a/docs/HANDOFF.md
++++ b/docs/HANDOFF.md
+@@ -1,6 +1,9 @@
+ # IoT Edge · Connectivity release candidate · 16 December 2026
+ 
+-[Full firmware downloads over HTTP and FTP](26_firmware_update.md)
++[Automatic full firmware downloads over HTTP and FTP](26_firmware_update.md)
++
++Version 0.4.0 adds supervised automatic trials. Follow chapter 26 for the one-time
++migration from 0.3.0 and use a higher version for the first automated test.
+ 
+ > [Digital I/O and PWM](25_peripherals.md) · Board behavior lives in `src/board_demo.c`. Run a pristine build after moving the source.
+ 
+diff --git a/docs/README.md b/docs/README.md
+index 29951a9..cd9ae74 100644
+--- a/docs/README.md
++++ b/docs/README.md
+@@ -40,7 +40,7 @@ Older subsystem chapters and images retain historical examples from the 4.3 migr
+ | [23](23_dfu_manager.md) | Local DFU commands and board acceptance |
+ | [24](24_command_manager.md) | Command Manager, JSON requests and MQTT replies |
+ | [25](25_peripherals.md) | Digital I/O, PWM, board behavior and migration |
+-| [26](26_firmware_update.md) | HTTP and passive FTP full updates, error recovery and board test |
++| [26](26_firmware_update.md) | Automatic full updates, trial supervision, error recovery and board test |
+ 
+ ## Parallel application checks
+ 
+diff --git a/docs/assets/update/flow.dot b/docs/assets/update/flow.dot
+index ae6d1fd..487a1d4 100644
+--- a/docs/assets/update/flow.dot
++++ b/docs/assets/update/flow.dot
+@@ -8,9 +8,12 @@ digraph fota {
+  http [label="HTTP GET\n200 + Content-Length"]
+  ftp [label="FTP   ·   anonymous\nTYPE I + SIZE + PASV + RETR"]
+  flash [label="Slot 1   ·   1 KiB receive buffer\nErase on demand · read back writes\nKeep first 16 bytes in RAM"]
+- verify [label="Verify MCUboot image\nSize + TLVs + SHA-256\nCommit header and request TEST"]
+- ready [label="ready   ·   release reservation\nWait for separate reboot",fillcolor="#cdf1e6"]
+- boot [label="MCUboot checks signature\nTrial → local confirm or rollback"]
++ verify [label="Verify MCUboot image\nSize + TLVs + SHA-256\nCommit header · save ticket · TEST"]
++ ready [label="rebooting   ·   wait 2 s\nRecheck TEST · cold reset",fillcolor="#cdf1e6"]
++ boot [label="MCUboot signature check\nBoot trial with pending ticket"]
++ health [label="Startup + I/O + subscribed session\n30 s uptime · 10 s stable · 120 s limit",fillcolor="#dcedff"]
++ confirm [label="Confirm + verify NONE\nReport confirmed",fillcolor="#cdf1e6"]
++ revert [label="Recheck REVERT and reset\nReport rolled_back on prior build",fillcolor="#fff0d7"]
+  retry [label="Transient failure\nClose transfer · wait 5 s or 15 s",fillcolor="#fff0d7"]
+  failed [label="failed   ·   release reservation\nCheck boot flags on TEST I/O error",fillcolor="#ffe3df"]
+  cmd -> work [label="  accepted"]
+@@ -18,7 +21,9 @@ digraph fota {
+  work -> ftp
+  http -> flash
+  ftp -> flash
+- flash -> verify -> ready -> boot
++ flash -> verify -> ready -> boot -> health
++ health -> confirm [label="  pass"]
++ health -> revert [label="  failure or timeout"]
+  work -> retry [label="  network"]
+  flash -> retry [label="  interrupted"]
+  retry -> work [label="  restart",constraint=false]
+diff --git a/docs/assets/update/flow.svg b/docs/assets/update/flow.svg
+index eaba49c..f5deebb 100644
+--- a/docs/assets/update/flow.svg
++++ b/docs/assets/update/flow.svg
+@@ -4,173 +4,214 @@
+ <!-- Generated by graphviz version 2.42.4 (0)
+  -->
+ <!-- Title: fota Pages: 1 -->
+-<svg width="670pt" height="587pt"
+- viewBox="0.00 0.00 670.20 587.20" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+-<g id="graph0" class="graph" transform="scale(1 1) rotate(0) translate(21.6 565.6)">
++<svg width="670pt" height="739pt"
++ viewBox="0.00 0.00 670.20 739.20" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
++<g id="graph0" class="graph" transform="scale(1 1) rotate(0) translate(21.6 717.6)">
+ <title>fota</title>
+-<polygon fill="#f7fafc" stroke="transparent" points="-21.6,21.6 -21.6,-565.6 648.6,-565.6 648.6,21.6 -21.6,21.6"/>
++<polygon fill="#f7fafc" stroke="transparent" points="-21.6,21.6 -21.6,-717.6 648.6,-717.6 648.6,21.6 -21.6,21.6"/>
+ <!-- cmd -->
+ <g id="node1" class="node">
+ <title>cmd</title>
+-<path fill="#143d58" stroke="#b4c8d5" d="M391.5,-544C391.5,-544 181.5,-544 181.5,-544 175.5,-544 169.5,-538 169.5,-532 169.5,-532 169.5,-514 169.5,-514 169.5,-508 175.5,-502 181.5,-502 181.5,-502 391.5,-502 391.5,-502 397.5,-502 403.5,-508 403.5,-514 403.5,-514 403.5,-532 403.5,-532 403.5,-538 397.5,-544 391.5,-544"/>
+-<text text-anchor="middle" x="286.5" y="-526.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="white">MQTT &#160;&#160;· &#160;&#160;firmware.update</text>
+-<text text-anchor="middle" x="286.5" y="-513.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="white">Reserve confirmed idle image pair</text>
++<path fill="#143d58" stroke="#b4c8d5" d="M391.5,-696C391.5,-696 181.5,-696 181.5,-696 175.5,-696 169.5,-690 169.5,-684 169.5,-684 169.5,-666 169.5,-666 169.5,-660 175.5,-654 181.5,-654 181.5,-654 391.5,-654 391.5,-654 397.5,-654 403.5,-660 403.5,-666 403.5,-666 403.5,-684 403.5,-684 403.5,-690 397.5,-696 391.5,-696"/>
++<text text-anchor="middle" x="286.5" y="-678.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="white">MQTT &#160;&#160;· &#160;&#160;firmware.update</text>
++<text text-anchor="middle" x="286.5" y="-665.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="white">Reserve confirmed idle image pair</text>
+ </g>
+ <!-- work -->
+ <g id="node2" class="node">
+ <title>work</title>
+-<path fill="#dcedff" stroke="#b4c8d5" d="M385.5,-463C385.5,-463 187.5,-463 187.5,-463 181.5,-463 175.5,-457 175.5,-451 175.5,-451 175.5,-433 175.5,-433 175.5,-427 181.5,-421 187.5,-421 187.5,-421 385.5,-421 385.5,-421 391.5,-421 397.5,-427 397.5,-433 397.5,-433 397.5,-451 397.5,-451 397.5,-457 391.5,-463 385.5,-463"/>
+-<text text-anchor="middle" x="286.5" y="-445.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Update worker &#160;&#160;· &#160;&#160;300 s budget</text>
+-<text text-anchor="middle" x="286.5" y="-432.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Pin route and connect</text>
++<path fill="#dcedff" stroke="#b4c8d5" d="M385.5,-615C385.5,-615 187.5,-615 187.5,-615 181.5,-615 175.5,-609 175.5,-603 175.5,-603 175.5,-585 175.5,-585 175.5,-579 181.5,-573 187.5,-573 187.5,-573 385.5,-573 385.5,-573 391.5,-573 397.5,-579 397.5,-585 397.5,-585 397.5,-603 397.5,-603 397.5,-609 391.5,-615 385.5,-615"/>
++<text text-anchor="middle" x="286.5" y="-597.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Update worker &#160;&#160;· &#160;&#160;300 s budget</text>
++<text text-anchor="middle" x="286.5" y="-584.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Pin route and connect</text>
+ </g>
+ <!-- cmd&#45;&gt;work -->
+ <g id="edge1" class="edge">
+ <title>cmd&#45;&gt;work</title>
+-<path fill="none" stroke="#507487" d="M286.5,-501.66C286.5,-492.09 286.5,-480.55 286.5,-470.24"/>
+-<polygon fill="#507487" stroke="#507487" points="288.95,-470 286.5,-463 284.05,-470 288.95,-470"/>
+-<text text-anchor="middle" x="312" y="-480" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;accepted</text>
++<path fill="none" stroke="#507487" d="M286.5,-653.66C286.5,-644.09 286.5,-632.55 286.5,-622.24"/>
++<polygon fill="#507487" stroke="#507487" points="288.95,-622 286.5,-615 284.05,-622 288.95,-622"/>
++<text text-anchor="middle" x="312" y="-632" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;accepted</text>
+ </g>
+ <!-- http -->
+ <g id="node3" class="node">
+ <title>http</title>
+-<path fill="white" stroke="#b4c8d5" d="M149,-382C149,-382 12,-382 12,-382 6,-382 0,-376 0,-370 0,-370 0,-352 0,-352 0,-346 6,-340 12,-340 12,-340 149,-340 149,-340 155,-340 161,-346 161,-352 161,-352 161,-370 161,-370 161,-376 155,-382 149,-382"/>
+-<text text-anchor="middle" x="80.5" y="-364.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">HTTP GET</text>
+-<text text-anchor="middle" x="80.5" y="-351.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">200 + Content&#45;Length</text>
++<path fill="white" stroke="#b4c8d5" d="M149,-534C149,-534 12,-534 12,-534 6,-534 0,-528 0,-522 0,-522 0,-504 0,-504 0,-498 6,-492 12,-492 12,-492 149,-492 149,-492 155,-492 161,-498 161,-504 161,-504 161,-522 161,-522 161,-528 155,-534 149,-534"/>
++<text text-anchor="middle" x="80.5" y="-516.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">HTTP GET</text>
++<text text-anchor="middle" x="80.5" y="-503.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">200 + Content&#45;Length</text>
+ </g>
+ <!-- work&#45;&gt;http -->
+ <g id="edge2" class="edge">
+ <title>work&#45;&gt;http</title>
+-<path fill="none" stroke="#507487" d="M234.25,-420.96C205.33,-409.87 169.29,-396.05 139.37,-384.58"/>
+-<polygon fill="#507487" stroke="#507487" points="140.11,-382.23 132.69,-382.02 138.35,-386.81 140.11,-382.23"/>
++<path fill="none" stroke="#507487" d="M234.25,-572.96C205.33,-561.87 169.29,-548.05 139.37,-536.58"/>
++<polygon fill="#507487" stroke="#507487" points="140.11,-534.23 132.69,-534.02 138.35,-538.81 140.11,-534.23"/>
+ </g>
+ <!-- ftp -->
+ <g id="node4" class="node">
+ <title>ftp</title>
+-<path fill="white" stroke="#b4c8d5" d="M378,-382C378,-382 195,-382 195,-382 189,-382 183,-376 183,-370 183,-370 183,-352 183,-352 183,-346 189,-340 195,-340 195,-340 378,-340 378,-340 384,-340 390,-346 390,-352 390,-352 390,-370 390,-370 390,-376 384,-382 378,-382"/>
+-<text text-anchor="middle" x="286.5" y="-364.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">FTP &#160;&#160;· &#160;&#160;anonymous</text>
+-<text text-anchor="middle" x="286.5" y="-351.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">TYPE I + SIZE + PASV + RETR</text>
++<path fill="white" stroke="#b4c8d5" d="M378,-534C378,-534 195,-534 195,-534 189,-534 183,-528 183,-522 183,-522 183,-504 183,-504 183,-498 189,-492 195,-492 195,-492 378,-492 378,-492 384,-492 390,-498 390,-504 390,-504 390,-522 390,-522 390,-528 384,-534 378,-534"/>
++<text text-anchor="middle" x="286.5" y="-516.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">FTP &#160;&#160;· &#160;&#160;anonymous</text>
++<text text-anchor="middle" x="286.5" y="-503.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">TYPE I + SIZE + PASV + RETR</text>
+ </g>
+ <!-- work&#45;&gt;ftp -->
+ <g id="edge3" class="edge">
+ <title>work&#45;&gt;ftp</title>
+-<path fill="none" stroke="#507487" d="M286.5,-420.66C286.5,-411.09 286.5,-399.55 286.5,-389.24"/>
+-<polygon fill="#507487" stroke="#507487" points="288.95,-389 286.5,-382 284.05,-389 288.95,-389"/>
++<path fill="none" stroke="#507487" d="M286.5,-572.66C286.5,-563.09 286.5,-551.55 286.5,-541.24"/>
++<polygon fill="#507487" stroke="#507487" points="288.95,-541 286.5,-534 284.05,-541 288.95,-541"/>
+ </g>
+ <!-- retry -->
+-<g id="node9" class="node">
++<g id="node12" class="node">
+ <title>retry</title>
+-<path fill="#fff0d7" stroke="#b4c8d5" d="M615,-382C615,-382 424,-382 424,-382 418,-382 412,-376 412,-370 412,-370 412,-352 412,-352 412,-346 418,-340 424,-340 424,-340 615,-340 615,-340 621,-340 627,-346 627,-352 627,-352 627,-370 627,-370 627,-376 621,-382 615,-382"/>
+-<text text-anchor="middle" x="519.5" y="-364.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Transient failure</text>
+-<text text-anchor="middle" x="519.5" y="-351.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Close transfer · wait 5 s or 15 s</text>
++<path fill="#fff0d7" stroke="#b4c8d5" d="M615,-534C615,-534 424,-534 424,-534 418,-534 412,-528 412,-522 412,-522 412,-504 412,-504 412,-498 418,-492 424,-492 424,-492 615,-492 615,-492 621,-492 627,-498 627,-504 627,-504 627,-522 627,-522 627,-528 621,-534 615,-534"/>
++<text text-anchor="middle" x="519.5" y="-516.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Transient failure</text>
++<text text-anchor="middle" x="519.5" y="-503.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Close transfer · wait 5 s or 15 s</text>
+ </g>
+ <!-- work&#45;&gt;retry -->
+-<g id="edge9" class="edge">
++<g id="edge12" class="edge">
+ <title>work&#45;&gt;retry</title>
+-<path fill="none" stroke="#507487" d="M343.25,-420.93C365.72,-413.06 391.79,-404.01 415.5,-396 426.86,-392.16 438.94,-388.15 450.69,-384.28"/>
+-<polygon fill="#507487" stroke="#507487" points="451.68,-386.54 457.57,-382.03 450.15,-381.88 451.68,-386.54"/>
+-<text text-anchor="middle" x="438.5" y="-399" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;network</text>
++<path fill="none" stroke="#507487" d="M343.25,-572.93C365.72,-565.06 391.79,-556.01 415.5,-548 426.86,-544.16 438.94,-540.15 450.69,-536.28"/>
++<polygon fill="#507487" stroke="#507487" points="451.68,-538.54 457.57,-534.03 450.15,-533.88 451.68,-538.54"/>
++<text text-anchor="middle" x="438.5" y="-551" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;network</text>
+ </g>
+ <!-- flash -->
+ <g id="node5" class="node">
+ <title>flash</title>
+-<path fill="white" stroke="#b4c8d5" d="M397,-301C397,-301 176,-301 176,-301 170,-301 164,-295 164,-289 164,-289 164,-258 164,-258 164,-252 170,-246 176,-246 176,-246 397,-246 397,-246 403,-246 409,-252 409,-258 409,-258 409,-289 409,-289 409,-295 403,-301 397,-301"/>
+-<text text-anchor="middle" x="286.5" y="-283.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Slot 1 &#160;&#160;· &#160;&#160;1 KiB receive buffer</text>
+-<text text-anchor="middle" x="286.5" y="-270.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Erase on demand · read back writes</text>
+-<text text-anchor="middle" x="286.5" y="-257.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Keep first 16 bytes in RAM</text>
++<path fill="white" stroke="#b4c8d5" d="M397,-453C397,-453 176,-453 176,-453 170,-453 164,-447 164,-441 164,-441 164,-410 164,-410 164,-404 170,-398 176,-398 176,-398 397,-398 397,-398 403,-398 409,-404 409,-410 409,-410 409,-441 409,-441 409,-447 403,-453 397,-453"/>
++<text text-anchor="middle" x="286.5" y="-435.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Slot 1 &#160;&#160;· &#160;&#160;1 KiB receive buffer</text>
++<text text-anchor="middle" x="286.5" y="-422.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Erase on demand · read back writes</text>
++<text text-anchor="middle" x="286.5" y="-409.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Keep first 16 bytes in RAM</text>
+ </g>
+ <!-- http&#45;&gt;flash -->
+ <g id="edge4" class="edge">
+ <title>http&#45;&gt;flash</title>
+-<path fill="none" stroke="#507487" d="M128.8,-339.95C154.67,-329.22 187.03,-315.79 215.69,-303.89"/>
+-<polygon fill="#507487" stroke="#507487" points="216.98,-306.01 222.51,-301.06 215.1,-301.48 216.98,-306.01"/>
++<path fill="none" stroke="#507487" d="M128.8,-491.95C154.67,-481.22 187.03,-467.79 215.69,-455.89"/>
++<polygon fill="#507487" stroke="#507487" points="216.98,-458.01 222.51,-453.06 215.1,-453.48 216.98,-458.01"/>
+ </g>
+ <!-- ftp&#45;&gt;flash -->
+ <g id="edge5" class="edge">
+ <title>ftp&#45;&gt;flash</title>
+-<path fill="none" stroke="#507487" d="M286.5,-339.74C286.5,-330.35 286.5,-318.94 286.5,-308.3"/>
+-<polygon fill="#507487" stroke="#507487" points="288.95,-308.09 286.5,-301.09 284.05,-308.09 288.95,-308.09"/>
++<path fill="none" stroke="#507487" d="M286.5,-491.74C286.5,-482.35 286.5,-470.94 286.5,-460.3"/>
++<polygon fill="#507487" stroke="#507487" points="288.95,-460.09 286.5,-453.09 284.05,-460.09 288.95,-460.09"/>
+ </g>
+ <!-- verify -->
+ <g id="node6" class="node">
+ <title>verify</title>
+-<path fill="white" stroke="#b4c8d5" d="M373,-207C373,-207 166,-207 166,-207 160,-207 154,-201 154,-195 154,-195 154,-164 154,-164 154,-158 160,-152 166,-152 166,-152 373,-152 373,-152 379,-152 385,-158 385,-164 385,-164 385,-195 385,-195 385,-201 379,-207 373,-207"/>
+-<text text-anchor="middle" x="269.5" y="-189.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Verify MCUboot image</text>
+-<text text-anchor="middle" x="269.5" y="-176.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Size + TLVs + SHA&#45;256</text>
+-<text text-anchor="middle" x="269.5" y="-163.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Commit header and request TEST</text>
++<path fill="white" stroke="#b4c8d5" d="M373,-359C373,-359 158,-359 158,-359 152,-359 146,-353 146,-347 146,-347 146,-316 146,-316 146,-310 152,-304 158,-304 158,-304 373,-304 373,-304 379,-304 385,-310 385,-316 385,-316 385,-347 385,-347 385,-353 379,-359 373,-359"/>
++<text text-anchor="middle" x="265.5" y="-341.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Verify MCUboot image</text>
++<text text-anchor="middle" x="265.5" y="-328.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Size + TLVs + SHA&#45;256</text>
++<text text-anchor="middle" x="265.5" y="-315.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Commit header · save ticket · TEST</text>
+ </g>
+ <!-- flash&#45;&gt;verify -->
+ <g id="edge6" class="edge">
+ <title>flash&#45;&gt;verify</title>
+-<path fill="none" stroke="#507487" d="M281.58,-245.89C279.75,-235.97 277.65,-224.58 275.71,-214.12"/>
+-<polygon fill="#507487" stroke="#507487" points="278.09,-213.49 274.41,-207.05 273.27,-214.38 278.09,-213.49"/>
++<path fill="none" stroke="#507487" d="M280.43,-397.89C278.16,-387.97 275.56,-376.58 273.17,-366.12"/>
++<polygon fill="#507487" stroke="#507487" points="275.51,-365.33 271.56,-359.05 270.73,-366.42 275.51,-365.33"/>
+ </g>
+ <!-- flash&#45;&gt;retry -->
+-<g id="edge10" class="edge">
++<g id="edge13" class="edge">
+ <title>flash&#45;&gt;retry</title>
+-<path fill="none" stroke="#507487" d="M358.88,-301.06C390.69,-312.73 427.64,-326.29 458.08,-337.46"/>
+-<polygon fill="#507487" stroke="#507487" points="457.46,-339.84 464.87,-339.95 459.14,-335.24 457.46,-339.84"/>
+-<text text-anchor="middle" x="454" y="-318" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;interrupted</text>
++<path fill="none" stroke="#507487" d="M358.88,-453.06C390.69,-464.73 427.64,-478.29 458.08,-489.46"/>
++<polygon fill="#507487" stroke="#507487" points="457.46,-491.84 464.87,-491.95 459.14,-487.24 457.46,-491.84"/>
++<text text-anchor="middle" x="454" y="-470" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;interrupted</text>
+ </g>
+ <!-- failed -->
+-<g id="node10" class="node">
++<g id="node13" class="node">
+ <title>failed</title>
+-<path fill="#ffe3df" stroke="#b4c8d5" d="M556,-113C556,-113 345,-113 345,-113 339,-113 333,-107 333,-101 333,-101 333,-83 333,-83 333,-77 339,-71 345,-71 345,-71 556,-71 556,-71 562,-71 568,-77 568,-83 568,-83 568,-101 568,-101 568,-107 562,-113 556,-113"/>
+-<text text-anchor="middle" x="450.5" y="-95.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">failed &#160;&#160;· &#160;&#160;release reservation</text>
+-<text text-anchor="middle" x="450.5" y="-82.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Check boot flags on TEST I/O error</text>
++<path fill="#ffe3df" stroke="#b4c8d5" d="M552,-265C552,-265 341,-265 341,-265 335,-265 329,-259 329,-253 329,-253 329,-235 329,-235 329,-229 335,-223 341,-223 341,-223 552,-223 552,-223 558,-223 564,-229 564,-235 564,-235 564,-253 564,-253 564,-259 558,-265 552,-265"/>
++<text text-anchor="middle" x="446.5" y="-247.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">failed &#160;&#160;· &#160;&#160;release reservation</text>
++<text text-anchor="middle" x="446.5" y="-234.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Check boot flags on TEST I/O error</text>
+ </g>
+ <!-- flash&#45;&gt;failed -->
+-<g id="edge14" class="edge">
++<g id="edge17" class="edge">
+ <title>flash&#45;&gt;failed</title>
+-<path fill="none" stroke="#507487" d="M344.55,-245.91C362.51,-235.65 381.29,-222.58 395.5,-207 418.65,-181.63 434.03,-144.74 442.51,-119.86"/>
+-<polygon fill="#507487" stroke="#507487" points="444.84,-120.59 444.71,-113.18 440.19,-119.06 444.84,-120.59"/>
+-<text text-anchor="middle" x="457.5" y="-177" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;flash error</text>
++<path fill="none" stroke="#507487" d="M345.1,-397.99C362.99,-387.76 381.59,-374.7 395.5,-359 417.88,-333.75 431.9,-297.06 439.45,-272.18"/>
++<polygon fill="#507487" stroke="#507487" points="441.88,-272.59 441.5,-265.18 437.18,-271.21 441.88,-272.59"/>
++<text text-anchor="middle" x="455.5" y="-329" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;flash error</text>
+ </g>
+ <!-- ready -->
+ <g id="node7" class="node">
+ <title>ready</title>
+-<path fill="#cdf1e6" stroke="#b4c8d5" d="M299,-113C299,-113 120,-113 120,-113 114,-113 108,-107 108,-101 108,-101 108,-83 108,-83 108,-77 114,-71 120,-71 120,-71 299,-71 299,-71 305,-71 311,-77 311,-83 311,-83 311,-101 311,-101 311,-107 305,-113 299,-113"/>
+-<text text-anchor="middle" x="209.5" y="-95.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">ready &#160;&#160;· &#160;&#160;release reservation</text>
+-<text text-anchor="middle" x="209.5" y="-82.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Wait for separate reboot</text>
++<path fill="#cdf1e6" stroke="#b4c8d5" d="M294.5,-265C294.5,-265 136.5,-265 136.5,-265 130.5,-265 124.5,-259 124.5,-253 124.5,-253 124.5,-235 124.5,-235 124.5,-229 130.5,-223 136.5,-223 136.5,-223 294.5,-223 294.5,-223 300.5,-223 306.5,-229 306.5,-235 306.5,-235 306.5,-253 306.5,-253 306.5,-259 300.5,-265 294.5,-265"/>
++<text text-anchor="middle" x="215.5" y="-247.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">rebooting &#160;&#160;· &#160;&#160;wait 2 s</text>
++<text text-anchor="middle" x="215.5" y="-234.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Recheck TEST · cold reset</text>
+ </g>
+ <!-- verify&#45;&gt;ready -->
+ <g id="edge7" class="edge">
+ <title>verify&#45;&gt;ready</title>
+-<path fill="none" stroke="#507487" d="M250.84,-151.92C243.48,-141.43 235.05,-129.41 227.73,-118.98"/>
+-<polygon fill="#507487" stroke="#507487" points="229.59,-117.37 223.57,-113.05 225.58,-120.18 229.59,-117.37"/>
++<path fill="none" stroke="#507487" d="M249.95,-303.92C243.88,-293.52 236.92,-281.64 230.86,-271.27"/>
++<polygon fill="#507487" stroke="#507487" points="232.87,-269.85 227.22,-265.05 228.64,-272.33 232.87,-269.85"/>
+ </g>
+ <!-- verify&#45;&gt;failed -->
+-<g id="edge13" class="edge">
++<g id="edge16" class="edge">
+ <title>verify&#45;&gt;failed</title>
+-<path fill="none" stroke="#507487" d="M321.38,-151.9C337.65,-143.73 355.75,-134.83 372.5,-127 380.24,-123.38 388.46,-119.67 396.55,-116.08"/>
+-<polygon fill="#507487" stroke="#507487" points="397.88,-118.17 403.3,-113.1 395.91,-113.68 397.88,-118.17"/>
+-<text text-anchor="middle" x="392.5" y="-130" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;invalid</text>
++<path fill="none" stroke="#507487" d="M320.12,-303.98C336.89,-295.9 355.43,-287.03 372.5,-279 380.1,-275.43 388.15,-271.68 396.04,-268.04"/>
++<polygon fill="#507487" stroke="#507487" points="397.28,-270.16 402.61,-265.01 395.23,-265.71 397.28,-270.16"/>
++<text text-anchor="middle" x="392.5" y="-282" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;invalid</text>
+ </g>
+ <!-- boot -->
+ <g id="node8" class="node">
+ <title>boot</title>
+-<path fill="white" stroke="#b4c8d5" d="M304.5,-42C304.5,-42 114.5,-42 114.5,-42 108.5,-42 102.5,-36 102.5,-30 102.5,-30 102.5,-12 102.5,-12 102.5,-6 108.5,0 114.5,0 114.5,0 304.5,0 304.5,0 310.5,0 316.5,-6 316.5,-12 316.5,-12 316.5,-30 316.5,-30 316.5,-36 310.5,-42 304.5,-42"/>
+-<text text-anchor="middle" x="209.5" y="-24.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">MCUboot checks signature</text>
+-<text text-anchor="middle" x="209.5" y="-11.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Trial → local confirm or rollback</text>
++<path fill="white" stroke="#b4c8d5" d="M303.5,-194C303.5,-194 127.5,-194 127.5,-194 121.5,-194 115.5,-188 115.5,-182 115.5,-182 115.5,-164 115.5,-164 115.5,-158 121.5,-152 127.5,-152 127.5,-152 303.5,-152 303.5,-152 309.5,-152 315.5,-158 315.5,-164 315.5,-164 315.5,-182 315.5,-182 315.5,-188 309.5,-194 303.5,-194"/>
++<text text-anchor="middle" x="215.5" y="-176.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">MCUboot signature check</text>
++<text text-anchor="middle" x="215.5" y="-163.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Boot trial with pending ticket</text>
+ </g>
+ <!-- ready&#45;&gt;boot -->
+ <g id="edge8" class="edge">
+ <title>ready&#45;&gt;boot</title>
+-<path fill="none" stroke="#507487" d="M209.5,-70.67C209.5,-64.13 209.5,-56.77 209.5,-49.79"/>
+-<polygon fill="#507487" stroke="#507487" points="211.95,-49.42 209.5,-42.42 207.05,-49.42 211.95,-49.42"/>
++<path fill="none" stroke="#507487" d="M215.5,-222.67C215.5,-216.13 215.5,-208.77 215.5,-201.79"/>
++<polygon fill="#507487" stroke="#507487" points="217.95,-201.42 215.5,-194.42 213.05,-201.42 217.95,-201.42"/>
+ </g>
+-<!-- retry&#45;&gt;work -->
++<!-- health -->
++<g id="node9" class="node">
++<title>health</title>
++<path fill="#dcedff" stroke="#b4c8d5" d="M327.5,-123C327.5,-123 103.5,-123 103.5,-123 97.5,-123 91.5,-117 91.5,-111 91.5,-111 91.5,-93 91.5,-93 91.5,-87 97.5,-81 103.5,-81 103.5,-81 327.5,-81 327.5,-81 333.5,-81 339.5,-87 339.5,-93 339.5,-93 339.5,-111 339.5,-111 339.5,-117 333.5,-123 327.5,-123"/>
++<text text-anchor="middle" x="215.5" y="-105.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Startup + I/O + subscribed session</text>
++<text text-anchor="middle" x="215.5" y="-92.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">30 s uptime · 10 s stable · 120 s limit</text>
++</g>
++<!-- boot&#45;&gt;health -->
++<g id="edge9" class="edge">
++<title>boot&#45;&gt;health</title>
++<path fill="none" stroke="#507487" d="M215.5,-151.67C215.5,-145.13 215.5,-137.77 215.5,-130.79"/>
++<polygon fill="#507487" stroke="#507487" points="217.95,-130.42 215.5,-123.42 213.05,-130.42 217.95,-130.42"/>
++</g>
++<!-- confirm -->
++<g id="node10" class="node">
++<title>confirm</title>
++<path fill="#cdf1e6" stroke="#b4c8d5" d="M178,-42C178,-42 37,-42 37,-42 31,-42 25,-36 25,-30 25,-30 25,-12 25,-12 25,-6 31,0 37,0 37,0 178,0 178,0 184,0 190,-6 190,-12 190,-12 190,-30 190,-30 190,-36 184,-42 178,-42"/>
++<text text-anchor="middle" x="107.5" y="-24.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Confirm + verify NONE</text>
++<text text-anchor="middle" x="107.5" y="-11.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Report confirmed</text>
++</g>
++<!-- health&#45;&gt;confirm -->
++<g id="edge10" class="edge">
++<title>health&#45;&gt;confirm</title>
++<path fill="none" stroke="#507487" d="M187.97,-80.86C173.62,-70.37 155.97,-57.45 140.85,-46.4"/>
++<polygon fill="#507487" stroke="#507487" points="142.08,-44.26 134.98,-42.1 139.19,-48.21 142.08,-44.26"/>
++<text text-anchor="middle" x="183" y="-59" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;pass</text>
++</g>
++<!-- revert -->
++<g id="node11" class="node">
++<title>revert</title>
++<path fill="#fff0d7" stroke="#b4c8d5" d="M423,-42C423,-42 224,-42 224,-42 218,-42 212,-36 212,-30 212,-30 212,-12 212,-12 212,-6 218,0 224,0 224,0 423,0 423,0 429,0 435,-6 435,-12 435,-12 435,-30 435,-30 435,-36 429,-42 423,-42"/>
++<text text-anchor="middle" x="323.5" y="-24.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Recheck REVERT and reset</text>
++<text text-anchor="middle" x="323.5" y="-11.4" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#18354e">Report rolled_back on prior build</text>
++</g>
++<!-- health&#45;&gt;revert -->
+ <g id="edge11" class="edge">
++<title>health&#45;&gt;revert</title>
++<path fill="none" stroke="#507487" d="M243.03,-80.86C257.38,-70.37 275.03,-57.45 290.15,-46.4"/>
++<polygon fill="#507487" stroke="#507487" points="291.81,-48.21 296.02,-42.1 288.92,-44.26 291.81,-48.21"/>
++<text text-anchor="middle" x="322.5" y="-59" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;failure or timeout</text>
++</g>
++<!-- retry&#45;&gt;work -->
++<g id="edge14" class="edge">
+ <title>retry&#45;&gt;work</title>
+-<path fill="none" stroke="#507487" d="M498.93,-382.19C488.75,-391.1 475.8,-400.91 462.5,-407 444.53,-415.23 424.64,-421.47 404.9,-426.2"/>
+-<polygon fill="#507487" stroke="#507487" points="404.19,-423.85 397.92,-427.81 405.3,-428.62 404.19,-423.85"/>
+-<text text-anchor="middle" x="500" y="-399" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;restart</text>
++<path fill="none" stroke="#507487" d="M498.93,-534.19C488.75,-543.1 475.8,-552.91 462.5,-559 444.53,-567.23 424.64,-573.47 404.9,-578.2"/>
++<polygon fill="#507487" stroke="#507487" points="404.19,-575.85 397.92,-579.81 405.3,-580.62 404.19,-575.85"/>
++<text text-anchor="middle" x="500" y="-551" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;restart</text>
+ </g>
+ <!-- retry&#45;&gt;failed -->
+-<g id="edge12" class="edge">
++<g id="edge15" class="edge">
+ <title>retry&#45;&gt;failed</title>
+-<path fill="none" stroke="#507487" d="M519.68,-339.75C519.38,-301.67 515.63,-217.34 490.5,-152 486.05,-140.43 478.95,-128.87 471.97,-119.1"/>
+-<polygon fill="#507487" stroke="#507487" points="473.78,-117.43 467.65,-113.26 469.84,-120.34 473.78,-117.43"/>
+-<text text-anchor="middle" x="525" y="-224" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;limit</text>
++<path fill="none" stroke="#507487" d="M519.58,-491.99C519.07,-453.95 514.78,-369.18 488.5,-304 483.74,-292.21 476.19,-280.52 468.79,-270.7"/>
++<polygon fill="#507487" stroke="#507487" points="470.7,-269.17 464.47,-265.15 466.84,-272.18 470.7,-269.17"/>
++<text text-anchor="middle" x="524" y="-376" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#24445a"> &#160;limit</text>
+ </g>
+ </g>
+ </svg>
+diff --git a/include/update_health.h b/include/update_health.h
+new file mode 100644
+index 0000000..8afed52
+--- /dev/null
++++ b/include/update_health.h
+@@ -0,0 +1,25 @@
++/**
++ * SPDX-License-Identifier: Apache-2.0
++ * @file update_health.h
++ * @brief Application startup and command channel health signals.
++ * @author Mehmet Cihangir
++ * @date 2026-12-23
++ */
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++
++struct update_outcome {
++    uint32_t id;
++    const char *status;
++    int result;
++};
++
++/** @brief Signal completion of startup. Pass false on a required service error. */
++void update_health_started(bool ok);
++/** @brief Bind a transient session to the persistent command route identifier. */
++void update_health_bind(uint32_t session, uint32_t route);
++/** @brief Report a successful subscribed service cycle and collect a pending outcome. */
++bool update_health_poll(uint32_t session, struct update_outcome *out);
++/** @brief Invalidate the most recent heartbeat on disconnect. */
++void update_health_offline(void);
+diff --git a/src/dfu/dfu_manager.c b/src/dfu/dfu_manager.c
+index 3164fca..066c22e 100644
+--- a/src/dfu/dfu_manager.c
++++ b/src/dfu/dfu_manager.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <errno.h>
++#include <zephyr/sys/byteorder.h>
+ #include <zephyr/storage/flash_map.h>
+ #include <zephyr/sys/atomic.h>
+ #include <zephyr/sys/reboot.h>
+@@ -56,6 +57,21 @@ static int read_secondary(struct dfu_status *status)
+     if (offset >= size || (offset == 0U && status->swap_type != BOOT_SWAP_TYPE_REVERT)) {
+         return -EIO;
+     }
++    /* Distinguish missing candidate magic from a physical flash read error. */
++    const struct flash_area *slot;
++    uint8_t magic[4];
++    int rc = flash_area_open(PARTITION_ID(slot1_partition), &slot);
++    if (rc) {
++        return rc;
++    }
++    rc = flash_area_read(slot, offset, magic, sizeof(magic));
++    flash_area_close(slot);
++    if (rc) {
++        return rc;
++    }
++    if (sys_get_le32(magic) != 0x96f3b83dU) {
++        return -ENOENT;
++    }
+     return read_header(PARTITION_ID(slot1_partition), size - offset, &status->secondary);
+ }
+ 
+@@ -195,6 +211,21 @@ int dfu_manager_confirm(void)
+     return rc;
+ }
+ 
++/** @brief Recheck boot state and reset under one reservation to avoid a concurrent confirmation. */
++int dfu_revert_trial(void)
++{
++    if (!atomic_cas(&busy, 0, 1)) {
++        return -EBUSY;
++    }
++    int rc = -EPERM;
++    if (mcuboot_swap_type() == BOOT_SWAP_TYPE_REVERT && !boot_is_img_confirmed()) {
++        sys_reboot(SYS_REBOOT_COLD);
++        rc = -EIO;
++    }
++    atomic_clear(&busy);
++    return rc;
++}
++
+ int dfu_manager_reboot(void)
+ {
+     if (!atomic_cas(&busy, 0, 1)) {
+diff --git a/src/dfu/firmware_update.c b/src/dfu/firmware_update.c
+index 5ba1d07..9fe0861 100644
+--- a/src/dfu/firmware_update.c
++++ b/src/dfu/firmware_update.c
+@@ -12,6 +12,9 @@
+ #include "firmware_update.h"
+ #include "download.h"
+ #include "staging.h"
++#include "trial.h"
++#include <zephyr/sys/reboot.h>
++#include <zephyr/dfu/mcuboot.h>
+ 
+ LOG_MODULE_REGISTER(firmware_update, CONFIG_APP_LOG_LEVEL);
+ 
+@@ -102,11 +105,24 @@ static int run_update(void)
+         }
+         stage_close();
+         if (!rc) {
+-            return k_uptime_get() >= transfer.deadline ? -ETIMEDOUT : dfu_schedule_locked();
++            if (k_uptime_get() >= transfer.deadline) {
++                return -ETIMEDOUT;
++            }
++            rc = trial_arm(event.id);
++            if (!rc) {
++                rc = k_uptime_get() >= transfer.deadline ? -ETIMEDOUT : dfu_schedule_locked();
++            }
++            if (rc && mcuboot_swap_type() == BOOT_SWAP_TYPE_NONE) {
++                trial_cancel();
++            }
++            return rc;
+         }
+         if (k_uptime_get() >= transfer.deadline) {
+             return -ETIMEDOUT;
+         }
++        if (rc == -EALREADY || rc == -EPERM) {
++            LOG_WRN("Full updates require a newer image version");
++        }
+         if (!transient(rc) || i >= ARRAY_SIZE(delay)) {
+             return rc;
+         }
+@@ -146,6 +162,9 @@ int firmware_update_prepare(const char *url, uint32_t id, uint32_t session, upda
+     }
+     strcpy(address, url);
+     rc = download_parse(&transfer, address);
++    if (!rc) {
++        rc = trial_capture(session);
++    }
+     if (rc) {
+         dfu_release();
+         return rc;
+@@ -172,6 +191,24 @@ void firmware_update_start(bool queued)
+     }
+ }
+ 
++/** @brief Keep the writer reservation until reset or terminal failure. */
++static void process_update(void)
++{
++    int rc = run_update();
++    if (!rc) {
++        event.progress = 100;
++        report("rebooting", 0);
++        /* Give the MQTT owner a bounded opportunity to drain the snapshot. */
++        k_msleep(2000);
++        if (mcuboot_swap_type() == BOOT_SWAP_TYPE_TEST) {
++            sys_reboot(SYS_REBOOT_COLD);
++        }
++        rc = -EIO; /* Only reached if TEST disappeared or reset failed. */
++    }
++    report("failed", rc);
++    dfu_release();
++}
++
+ /**
+  * @brief Process one request at a time outside the command thread.
+  * @param a Unused thread argument.
+@@ -183,14 +220,10 @@ static void update_worker(void *a, void *b, void *c)
+     ARG_UNUSED(a);
+     ARG_UNUSED(b);
+     ARG_UNUSED(c);
++    trial_monitor();
+     for (;;) {
+         k_sem_take(&update_start, K_FOREVER);
+-        int rc = run_update();
+-        if (!rc) {
+-            event.progress = 100;
+-        }
+-        report(rc ? "failed" : "ready", rc);
+-        dfu_release();
++        process_update();
+     }
+ }
+ 
+diff --git a/src/dfu/staging.c b/src/dfu/staging.c
+index 7b96ed8..3bcb898 100644
+--- a/src/dfu/staging.c
++++ b/src/dfu/staging.c
+@@ -13,6 +13,7 @@
+ #include <zephyr/sys/byteorder.h>
+ #include "staging.h"
+ #include "image_hash.h"
++#include "trial.h"
+ 
+ /* H563ZI swap-offset geometry. Leave three whole sectors for the trailer. */
+ #define STAGE_SECONDARY PARTITION_ID(slot1_partition)
+@@ -98,6 +99,10 @@ static int store_block(void)
+         if (sys_get_le32(first) != 0x96f3b83dU || sys_get_le16(first + 8) != 1024 || payload <= 8 || payload > size - 1028 || sys_get_le32(block + 16)) {
+             return -EBADMSG;
+         }
++        int rc = trial_check_version(block);
++        if (rc) {
++            return rc;
++        }
+         /* Invalidate any old candidate first, then clear swap metadata. */
+         if (flash_area_erase(area, STAGE_PAGE, STAGE_PAGE) || flash_area_erase(area, STAGE_LIMIT, 3 * STAGE_PAGE) || flash_area_erase(area, 0, STAGE_PAGE)) {
+             return -EIO;
+diff --git a/src/dfu/staging.h b/src/dfu/staging.h
+index 5452138..82acd01 100644
+--- a/src/dfu/staging.h
++++ b/src/dfu/staging.h
+@@ -29,6 +29,8 @@ bool dfu_busy(void);
+  * @return Zero on success or negative errno.
+  */
+ int dfu_schedule_locked(void);
++/** @brief Reset only while REVERT is pending and the primary is unconfirmed. */
++int dfu_revert_trial(void);
+ /**
+  * @brief Check image size and the board-specific flash geometry.
+  * @param length Declared image length.
+diff --git a/src/dfu/trial.c b/src/dfu/trial.c
+new file mode 100644
+index 0000000..dcce983
+--- /dev/null
++++ b/src/dfu/trial.c
+@@ -0,0 +1,283 @@
++/**
++ * SPDX-License-Identifier: Apache-2.0
++ * @file trial.c
++ * @brief Correlate a downloaded image with its trial, health decision and outcome.
++ * @author Mehmet Cihangir
++ * @date 2026-12-23
++ */
++#include <errno.h>
++#include <string.h>
++#include <zephyr/kernel.h>
++#include <zephyr/logging/log.h>
++#include <zephyr/settings/settings.h>
++#include <zephyr/sys/atomic.h>
++#include <zephyr/sys/byteorder.h>
++#include <zephyr/storage/flash_map.h>
++#include "dfu_manager.h"
++#include "update_health.h"
++#include "trial.h"
++#include "staging.h"
++
++LOG_MODULE_REGISTER(update_trial, CONFIG_APP_LOG_LEVEL);
++
++#define TRIAL_KEY "fota/pending"
++#define RECORD_V1 0x46540101U
++#define TRIAL_MS 120000
++#define STABLE_MS 10000
++#define MIN_UPTIME_MS 30000
++
++/* No URLs, credentials, or transient callback addresses cross a reset. */
++struct trial_record {
++    uint32_t format, id, route, size;
++    struct mcuboot_img_sem_ver target;
++    uint32_t seen;
++};
++
++static struct trial_record ticket;
++static struct update_outcome outcome;
++static uint32_t outcome_route;
++static atomic_t outcome_pending, channel, route_key, heartbeat, online, initialized;
++static K_SEM_DEFINE(started, 0, 1);
++static bool startup_ok;
++static bool storage_ok;
++
++void update_health_started(bool ok)
++{
++    startup_ok = ok;
++    k_sem_give(&started);
++}
++
++void update_health_offline(void)
++{
++    atomic_clear(&online);
++}
++
++void update_health_bind(uint32_t session, uint32_t route)
++{
++    update_health_offline();
++    atomic_clear(&channel);
++    atomic_set(&route_key, route);
++    atomic_set(&channel, session);
++}
++
++bool update_health_poll(uint32_t session, struct update_outcome *out)
++{
++    if (!session || session != (uint32_t)atomic_get(&channel)) {
++        return false;
++    }
++    atomic_set(&heartbeat, (uint32_t)k_uptime_get());
++    atomic_set(&online, 1);
++    if (atomic_get(&outcome_pending) && outcome_route == (uint32_t)atomic_get(&route_key)) {
++        *out = outcome;
++        atomic_clear(&outcome_pending);
++        return true;
++    }
++    return false;
++}
++
++/** @brief Compare the full MCUboot version tuple in numeric order. */
++static int compare_version(const struct mcuboot_img_sem_ver *a, const struct mcuboot_img_sem_ver *b)
++{
++    if (a->major != b->major) {
++        return a->major > b->major ? 1 : -1;
++    }
++    if (a->minor != b->minor) {
++        return a->minor > b->minor ? 1 : -1;
++    }
++    if (a->revision != b->revision) {
++        return a->revision > b->revision ? 1 : -1;
++    }
++    return (a->build_num > b->build_num) - (a->build_num < b->build_num);
++}
++
++int trial_check_version(const uint8_t *header)
++{
++    struct mcuboot_img_header running;
++    int rc = boot_read_bank_header(PARTITION_ID(slot0_partition), &running, sizeof(running));
++    if (rc || running.mcuboot_version != 1U) {
++        return -EIO;
++    }
++    ticket.target = (struct mcuboot_img_sem_ver){
++        .major = header[20], .minor = header[21],
++        .revision = sys_get_le16(header + 22), .build_num = sys_get_le32(header + 24)
++    };
++    ticket.size = sys_get_le32(header + 12);
++    int order = compare_version(&ticket.target, &running.h.v1.sem_ver);
++    return order > 0 ? 0 : (order == 0 ? -EALREADY : -EPERM);
++}
++
++int trial_capture(uint32_t session)
++{
++    if (!atomic_get(&initialized)) {
++        return -EBUSY;
++    }
++    if (!storage_ok) {
++        return -EIO;
++    }
++    if (!session || session != (uint32_t)atomic_get(&channel)) {
++        return -ECANCELED;
++    }
++    ticket = (struct trial_record){ .format = RECORD_V1, .route = (uint32_t)atomic_get(&route_key) };
++    return session == (uint32_t)atomic_get(&channel) ? 0 : -ECANCELED;
++}
++
++/** @brief Read a complete, versioned NVS entry. */
++static int read_ticket(const char *key, size_t length, settings_read_cb read_cb, void *ctx, void *param)
++{
++    struct trial_record *r = param;
++    if (!key || strcmp(key, "pending")) {
++        return 0;
++    }
++    if (length != sizeof(*r) || read_cb(ctx, r, length) != (ssize_t)length || r->format != RECORD_V1 || r->seen > 1) {
++        return -EBADMSG;
++    }
++    return 0;
++}
++
++/** @brief Write and read back the pending transaction before relying on it. */
++static int save_ticket(void)
++{
++    struct trial_record check = {0};
++    int rc = settings_save_one(TRIAL_KEY, &ticket, sizeof(ticket));
++    if (!rc) {
++        rc = settings_load_subtree_direct("fota", read_ticket, &check);
++    }
++    return rc ? rc : (memcmp(&ticket, &check, sizeof(check)) ? -EIO : 0);
++}
++
++int trial_arm(uint32_t id)
++{
++    ticket.id = id;
++    return save_ticket();
++}
++
++void trial_cancel(void)
++{
++    if (settings_delete(TRIAL_KEY)) {
++        LOG_ERR("Pending update record cleanup failed");
++        storage_ok = false;
++    }
++}
++
++/** @brief Publish one outcome to the matching command channel on this boot. */
++static void complete(const char *status, int result)
++{
++    outcome = (struct update_outcome){ .id = ticket.id, .status = status, .result = result };
++    outcome_route = ticket.route;
++    LOG_INF("id=%u %s rc=%d", (unsigned)ticket.id, status, result);
++    atomic_set(&outcome_pending, 1);
++    trial_cancel();
++}
++
++/** @brief Require a fresh heartbeat on one subscribed session for a continuous interval. */
++static bool healthy(void)
++{
++    uint32_t session = 0;
++    int64_t since = 0;
++    while (startup_ok && k_uptime_get() < TRIAL_MS) {
++        int64_t now = k_uptime_get();
++        uint32_t current = (uint32_t)atomic_get(&channel);
++        uint32_t age = (uint32_t)now - (uint32_t)atomic_get(&heartbeat);
++        if (!atomic_get(&online) || !current || ticket.route != (uint32_t)atomic_get(&route_key) || age > 3000) {
++            session = 0;
++        } else if (session != current) {
++            session = current;
++            since = now;
++        } else if (now >= MIN_UPTIME_MS && now - since >= STABLE_MS) {
++            return true;
++        }
++        k_msleep(500);
++    }
++    return false;
++}
++
++/** @brief Only reset a still-unconfirmed REVERT trial. Never reset a confirmed boot. */
++static void rollback(void)
++{
++    int rc = -EBUSY;
++    for (unsigned i = 0; i < 10 && rc == -EBUSY; i++) {
++        rc = dfu_revert_trial();
++        if (rc == -EBUSY) {
++            k_msleep(100);
++        }
++    }
++    LOG_ERR("Trial reset returned: %d, inspect dfu status", rc);
++}
++
++/** @brief Match the active signed header before allowing automatic confirmation. */
++static void supervise(void)
++{
++    struct dfu_status state;
++    int rc = -EBUSY;
++    for (unsigned i = 0; i < 10 && rc == -EBUSY; i++) {
++        rc = dfu_manager_get_status(&state);
++        if (rc == -EBUSY) {
++            k_msleep(100);
++        }
++    }
++    if (rc) {
++        LOG_ERR("Boot state unavailable: %d", rc);
++        rollback();
++        storage_ok = false;
++        return;
++    }
++    bool trial = !state.confirmed && state.swap_type == BOOT_SWAP_TYPE_REVERT;
++    if (!storage_ok) {
++        if (trial) {
++            rollback();
++        }
++        return;
++    }
++    if (!ticket.format) {
++        return; /* Explicit local trials stay under operator control. */
++    }
++    bool match = state.primary.image_size == ticket.size && !compare_version(&state.primary.sem_ver, &ticket.target);
++    if (state.confirmed && state.swap_type == BOOT_SWAP_TYPE_NONE) {
++        if (match) {
++            complete("confirmed", 0);
++        } else {
++            complete(ticket.seen ? "rolled_back" : "not_applied", -ECANCELED);
++        }
++        return;
++    }
++    if (!trial || !match) {
++        LOG_ERR("Unexpected boot state for pending update");
++        if (trial) {
++            rollback();
++        }
++        return;
++    }
++    ticket.seen = 1;
++    LOG_INF("id=%u trial health check", (unsigned)ticket.id);
++    if (save_ticket() || !healthy()) {
++        LOG_ERR("Trial did not pass health checks, requesting rollback");
++        rollback();
++        return;
++    }
++    rc = dfu_manager_confirm();
++    if (!rc || rc == -EALREADY) {
++        complete("confirmed", 0);
++        return;
++    }
++    LOG_ERR("Trial confirmation failed: %d", rc);
++    rollback();
++}
++
++void trial_monitor(void)
++{
++    if (k_sem_take(&started, K_MSEC(TRIAL_MS))) {
++        LOG_ERR("Startup deadline expired");
++        rollback();
++        return;
++    }
++    int rc = settings_subsys_init();
++    if (!rc) {
++        rc = settings_load_subtree_direct("fota", read_ticket, &ticket);
++    }
++    storage_ok = rc == 0;
++    if (rc) {
++        LOG_ERR("Update storage unavailable: %d", rc);
++    }
++    supervise();
++    atomic_set(&initialized, 1);
++}
+diff --git a/src/dfu/trial.h b/src/dfu/trial.h
+new file mode 100644
+index 0000000..c75cad3
+--- /dev/null
++++ b/src/dfu/trial.h
+@@ -0,0 +1,21 @@
++/**
++ * SPDX-License-Identifier: Apache-2.0
++ * @file trial.h
++ * @brief Internal boot supervision for downloaded images only.
++ * @author Mehmet Cihangir
++ * @date 2026-12-23
++ */
++#pragma once
++#include <stdint.h>
++#include <stdbool.h>
++
++/** @brief Run once on the existing firmware worker before processing downloads. */
++void trial_monitor(void);
++/** @brief Capture the route while the request session is still current. */
++int trial_capture(uint32_t session);
++/** @brief Persist a validated candidate before changing the boot trailer. */
++int trial_arm(uint32_t id);
++/** @brief Clean up a failed request if TEST was never set. */
++void trial_cancel(void);
++/** @brief Reject non-increasing versions before any erase. */
++int trial_check_version(const uint8_t *header);
+diff --git a/src/main.c b/src/main.c
+index 196ea9c..fcbb914 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -18,6 +18,7 @@
+ #include <zephyr/task_wdt/task_wdt.h>
+ #endif
+ #include "system_info.h"
++#include "update_health.h"
+ #include "config_manager.h"
+ #include "telemetry_manager.h"
+ #include "io.h"
+@@ -76,6 +77,9 @@ int main(void)
+     tcp_client_init();
+ 
+     ret = io_init();
++#if defined(CONFIG_APP_DFU_MANAGER) && defined(CONFIG_APP_MQTT_CLIENT)
++    bool io_ready = ret == 0;
++#endif
+     if (ret < 0) {
+         LOG_WRN("Digital I/O partially unavailable: %d", ret);
+     }
+@@ -91,6 +95,9 @@ int main(void)
+     }
+ 
+     LOG_INF("Application initialization completed");
++#if defined(CONFIG_APP_DFU_MANAGER) && defined(CONFIG_APP_MQTT_CLIENT)
++    update_health_started(io_ready);
++#endif
+ 
+     return 0;
+ }
+diff --git a/src/services/mqtt/mqtt_client.c b/src/services/mqtt/mqtt_client.c
+index f67fbcf..96b048c 100644
+--- a/src/services/mqtt/mqtt_client.c
++++ b/src/services/mqtt/mqtt_client.c
+@@ -20,6 +20,7 @@
+ 
+ #include "mqtt_client.h"
+ #include "command_manager.h"
++#include "update_health.h"
+ #include "config_manager.h"
+ #include "network_manager.h"
+ #include "app_zbus.h"
+@@ -80,6 +81,20 @@ static uint32_t revision, published, first_session;
+ static char update_host[128], update_topic[128], update_client[64], update_user[64];
+ static int update_port;
+ 
++/** @brief Stable route tag for update correlation. Excludes the password. */
++static uint32_t command_route(const struct mqtt_client_config *config)
++{
++    const char *fields[] = {config->host, config->username, config->client_id, config->subscribe_topic};
++    uint32_t tag = 2166136261U ^ (uint32_t)config->port;
++    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
++        const unsigned char *s = (const unsigned char *)fields[i];
++        do {
++            tag = (tag ^ *s) * 16777619U;
++        } while (*s++);
++    }
++    return tag;
++}
++
+ /** @brief Replay only to the original broker, identity and command route. */
+ static void bind_snapshots(const struct mqtt_client_config *config)
+ {
+@@ -143,6 +158,7 @@ static void prepare_commands(const struct mqtt_client_config *config)
+     command_session++;
+ #ifdef CONFIG_APP_DFU_MANAGER
+     bind_snapshots(config);
++    update_health_bind(command_session, command_route(config));
+ #endif
+     command_candidate = false;
+     command_topic = NULL;
+@@ -495,6 +511,18 @@ static int publish_replies(void)
+ {
+     struct command_reply reply;
+ 
++#ifdef CONFIG_APP_DFU_MANAGER
++    struct update_outcome boot;
++    if (command_topic && subscribed && update_health_poll(command_session, &boot)) {
++        reply = (struct command_reply){ .session = command_session, .snapshot = true };
++        int n = snprintf(reply.json, sizeof(reply.json),
++                         "{\"id\":%u,\"cmd\":\"firmware.update\",\"status\":\"%s\",\"result\":%d}",
++                         (unsigned)boot.id, boot.status, boot.result);
++        if (n > 0 && (size_t)n < sizeof(reply.json)) {
++            queue_reply(&reply);
++        }
++    }
++#endif
+     for (int i = 0; i < 3; i++) {
+ #ifdef CONFIG_APP_DFU_MANAGER
+         uint32_t version = 0;
+@@ -822,6 +850,9 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
+         }
+ 
+ disconnect:
++#ifdef CONFIG_APP_DFU_MANAGER
++        update_health_offline();
++#endif
+ 
+         /* Disable Zbus message reception */
+         zbus_obs_set_enable(&mqtt_subscriber, false);
+diff --git a/src/shell/shell_dfu.c b/src/shell/shell_dfu.c
+index 4ffe6ad..bddf02a 100644
+--- a/src/shell/shell_dfu.c
++++ b/src/shell/shell_dfu.c
+@@ -54,8 +54,10 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
+     shell_print(sh, "Next swap: %s", swap_name(status.swap_type));
+     if (status.secondary_rc == 0) {
+         show_image(sh, "Slot 1 header", &status.secondary);
++    } else if (status.secondary_rc == -ENOENT && status.swap_type == BOOT_SWAP_TYPE_NONE) {
++        shell_print(sh, "Slot 1: no staged image at update offset");
+     } else {
+-        shell_print(sh, "Slot 1: missing, invalid or unreadable header (%d)", status.secondary_rc);
++        shell_print(sh, "Slot 1: header unavailable (%d)", status.secondary_rc);
+     }
+     return 0;
+ }
+diff --git a/tests/dfu/checks.c b/tests/dfu/checks.c
+index 21133d7..3233922 100644
+--- a/tests/dfu/checks.c
++++ b/tests/dfu/checks.c
+@@ -33,7 +33,8 @@ static struct boot_swap_state secondary = {3, 1, 3, 3, 0}, primary = {1, 2, 1, 3
+ static int swap = BOOT_SWAP_TYPE_NONE, writes, resets, trailer_error, write_error, bad_id;
+ static bool confirmed = true, skip_write;
+ static size_t offset = 8192;
+-static uint32_t payload = 480000;
++static uint32_t payload = 480000, active_size = 465000;
++static uint8_t active_minor = 2;
+ 
+ typedef int atomic_t;
+ #define atomic_cas(p, old, value) (*(p) == (old) ? (*(p) = (value), true) : false)
+@@ -41,7 +42,28 @@ typedef int atomic_t;
+ #define atomic_clear(p) (*(p) = 0)
+ int mcuboot_swap_type(void) { return swap; }
+ bool boot_is_img_confirmed(void) { return confirmed; }
++#ifdef UPDATE_TEST
++static void sys_reboot(int type);
++static uint32_t sys_get_le32(const uint8_t *p);
++struct flash_area;
++static int flash_area_open(int id, const struct flash_area **a);
++static int flash_area_read(const struct flash_area *a, size_t off, void *p, size_t n);
++static void flash_area_close(const struct flash_area *a);
++#else
+ void sys_reboot(int type) { assert(type == SYS_REBOOT_COLD); resets++; }
++struct flash_area { int unused; };
++static struct flash_area fake;
++static int raw_error;
++static uint32_t magic_word = 0x96f3b83d;
++static uint32_t sys_get_le32(const uint8_t *p) { (void)p; return magic_word; }
++static int flash_area_open(int id, const struct flash_area **a) { assert(id==slot1_partition); *a=&fake; return 0; }
++static int flash_area_read(const struct flash_area *a, size_t off, void *p, size_t n)
++{
++    assert(a==&fake && off==offset && p && n==4);
++    return raw_error;
++}
++static void flash_area_close(const struct flash_area *a) { assert(a==&fake); }
++#endif
+ size_t boot_get_image_start_offset(uint8_t id) { assert(id == slot1_partition); return offset; }
+ 
+ int boot_read_swap_state_by_id(int id, struct boot_swap_state *out)
+@@ -57,8 +79,8 @@ int boot_read_bank_header(uint8_t id, struct mcuboot_img_header *h, size_t size)
+         return -EIO;
+     }
+     *h = (struct mcuboot_img_header){.mcuboot_version = 1};
+-    h->h.v1.image_size = id == slot0_partition ? 465000 : payload;
+-    h->h.v1.sem_ver.minor = id == slot0_partition ? 2 : 3;
++    h->h.v1.image_size = id == slot0_partition ? active_size : payload;
++    h->h.v1.sem_ver.minor = id == slot0_partition ? active_minor : 3;
+     return 0;
+ }
+ 
+@@ -100,8 +122,18 @@ int main(void)
+ {
+     struct dfu_status s;
+     assert(dfu_manager_get_status(NULL) == -EINVAL);
++    assert(dfu_revert_trial()==-EPERM && !resets);
+     assert(cmd_status(NULL, 1, NULL) == 0);
+     assert(cmd_confirm(NULL, 1, NULL) == 0);
++#ifndef UPDATE_TEST
++    magic_word = 0xffffffff;
++    assert(dfu_manager_get_status(&s)==0 && s.secondary_rc==-ENOENT);
++    assert(dfu_manager_request_test()==-ENOENT);
++    raw_error=-EIO;
++    assert(dfu_manager_get_status(&s)==0 && s.secondary_rc==-EIO);
++    raw_error=0;
++    magic_word=0x96f3b83d;
++#endif
+     bad_id = slot0_partition;
+     assert(dfu_manager_request_test() == -EIO);
+     bad_id = slot1_partition;
+diff --git a/tests/dfu/run.py b/tests/dfu/run.py
+index 86e3acd..4424221 100644
+--- a/tests/dfu/run.py
++++ b/tests/dfu/run.py
+@@ -8,7 +8,7 @@ import tempfile
+ here = Path(__file__).resolve().parent
+ root = here.parents[1]
+ with tempfile.TemporaryDirectory() as tmp:
+-    for h in ("zephyr/dfu/mcuboot zephyr/types zephyr/storage/flash_map zephyr/sys/atomic "
++    for h in ("zephyr/dfu/mcuboot zephyr/sys/byteorder zephyr/types zephyr/storage/flash_map zephyr/sys/atomic "
+               "zephyr/sys/reboot zephyr/shell/shell bootutil/bootutil_public").split():
+         p = Path(tmp, h + ".h")
+         p.parent.mkdir(exist_ok=True, parents=True)
+diff --git a/tests/mqtt/checks.c b/tests/mqtt/checks.c
+index c79889e..0cbc22e 100644
+--- a/tests/mqtt/checks.c
++++ b/tests/mqtt/checks.c
+@@ -37,6 +37,18 @@ static const char *wire;
+ static int submissions;
+ #include "command_manager.h"
+ #define CONFIG_APP_DFU_MANAGER 1
++#include "update_health.h"
++static bool post_boot;
++static uint32_t route;
++void update_health_bind(uint32_t s, uint32_t r) {assert(s); route=r;}
++bool update_health_poll(uint32_t s, struct update_outcome *out)
++{
++    assert(s && route);
++    if (!post_boot) return false;
++    post_boot=false;
++    *out=(struct update_outcome){14,"confirmed",0};
++    return true;
++}
+ struct k_spinlock { int held; };
+ typedef int k_spinlock_key_t;
+ static int k_spin_lock(struct k_spinlock *l) { assert(!l->held++); return 0; }
+@@ -137,7 +149,11 @@ static int mqtt_publish(struct mqtt_client *c, struct mqtt_publish_param *p)
+ {
+     assert(c == &client && !p->retain_flag && !p->message.topic.qos);
+     assert(!strcmp((const char *)p->message.topic.topic.utf8, "unit/response"));
+-    assert(p->message.payload.len == 2 && !memcmp(p->message.payload.data, "{}", 2));
++    if (p->message.payload.len == 2) {
++        assert(!memcmp(p->message.payload.data, "{}", 2));
++    } else {
++        assert(!strcmp((const char *)p->message.payload.data, "{\"id\":14,\"cmd\":\"firmware.update\",\"status\":\"confirmed\",\"result\":0}"));
++    }
+     sends++;
+     return send_rc;
+ }
+@@ -369,10 +385,14 @@ int main(void)
+     assert(!publish_replies() && sends == 3);
+     client_prepare(&lab);
+     assert(!publish_replies() && sends == 4);
++    subscribed = true;
++    post_boot = true;
++    assert(!publish_replies() && sends==5 && !post_boot);
++    assert(!publish_replies() && sends==5);
+     strcpy(lab.subscribe_topic, "device/custom");
+     client_prepare(&lab);
+     assert(!strcmp(response_topic, "device/custom/response"));
+-    assert(!queue_reply(&reply) && !publish_replies() && sends == 4);
++    assert(!queue_reply(&reply) && !publish_replies() && sends == 5);
+     puts("PASS reply topic, stale session, publish failure and reset ordering");
+     puts("PASS combined events, bounded reads, stale route, errors, timeout and HiveMQ default");
+ }
+diff --git a/tests/services/startup.c b/tests/services/startup.c
+index 5b2db7e..430b1eb 100644
+--- a/tests/services/startup.c
++++ b/tests/services/startup.c
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: Apache-2.0 */
+ /** @file Startup failures must leave independent workers runnable. */
+ #include <assert.h>
++#include <stdbool.h>
+ #include <errno.h>
+ #include <stdio.h>
+ #include <stdint.h>
+@@ -33,12 +34,16 @@ static int modem_manager_init(void) {started |= 16; return 0;}
+ struct device;
+ static int task_wdt_init(const struct device *d) {assert(!d); return 0;}
+ #endif
++#define CONFIG_APP_MQTT_CLIENT 1
++#define CONFIG_APP_DFU_MANAGER 1
++static int startup_notifications;
++void update_health_started(bool ok) { assert(!ok); startup_notifications++; }
+ #define main firmware_start
+ #include "main.c"
+ #undef main
+ int main(void)
+ {
+-    assert(!firmware_start() && started==31 && attempts==1);
++    assert(!firmware_start() && started==31 && attempts==1 && startup_notifications==1);
+     assert(strcmp(first_log, "IoT-Edge v7.8.9-rc1 application started") == 0);
+     puts("PASS startup reports the application version from system info");
+     puts("PASS main returns after one request despite network scheduling, HTTP and digital I/O errors");
+diff --git a/tests/update/checks.c b/tests/update/checks.c
+index e9884a1..1676ad9 100644
+--- a/tests/update/checks.c
++++ b/tests/update/checks.c
+@@ -14,6 +14,7 @@
+ #include <string.h>
+ #include <setjmp.h>
+ #include <signal.h>
++#define UPDATE_TEST
+ #define main old_dfu_checks
+ #include "../dfu/checks.c"
+ #undef main
+@@ -58,13 +59,36 @@ static int pins, attempts, releases, polls, erases, open_count, retry_count, pro
+ #define IS(m) (!strcmp(mode, m))
+ static jmp_buf done;
+ static int64_t k_uptime_get(void) { return now; }
+-static void k_msleep(int ms) { assert(ms == (attempts == 1 ? 5000 : 15000)); now += ms; }
++#include "update_health.h"
++static bool health_test;
++static void sys_reboot(int type)
++{
++    assert(type==SYS_REBOOT_COLD);
++    resets++;
++    if (!health_test) longjmp(done, 2);
++}
++static void k_msleep(int ms)
++{
++    if (health_test) {
++        assert(ms==500);
++        now+=ms;
++        struct update_outcome out;
++        if (!IS("unhealthy") && (!IS("late") || now>=60000)) {
++            if (IS("flap") && now==27500) update_health_bind(10,123);
++            assert(!update_health_poll(IS("flap") && now>=27500 ? 10 : 9, &out));
++        }
++        return;
++    }
++    assert(ms == 2000 || ms == (attempts == 1 ? 5000 : 15000));
++    now += ms;
++}
+ static void k_sem_give(int *s) { assert(!(*s)++); }
+-static void k_sem_take(int *s, int t)
++static int k_sem_take(int *s, int t)
+ {
+-    assert(t == -1);
++    assert(t == -1 || t == 120000);
+     if (!*s) { longjmp(done, 1); }
+     (*s)--;
++    return 0;
+ }
+ uint32_t network_manager_route_acquire(void) { assert(!pins++); attempts++; return 1; }
+ uint32_t network_manager_generation(void) { return IS("route") && polls ? 2 : 1; }
+@@ -120,6 +144,40 @@ static int flash_area_read(const struct flash_area *a, size_t off, void *p, size
+ #include "services/ftp/ftp_client.c"
+ #include "dfu/image_hash.c"
+ #include "dfu/staging.c"
++#define atomic_set(p,v) ((void)(*(p)=(int)(v)))
++#define LOG_ERR(...) ((void)0)
++#define LOG_WRN(...) ((void)0)
++#define K_MSEC(x) (x)
++typedef ssize_t (*settings_read_cb)(void *,void *,size_t);
++static unsigned char record[128];
++static size_t record_size;
++static int settings_subsys_init(void) {return 0;}
++static int settings_save_one(const char *key,const void *buf,size_t n)
++{
++    assert(!strcmp(key,"fota/pending") && n<=sizeof(record));
++    if (IS("nvs")) return -EIO;
++    memcpy(record,buf,n);
++    record_size=n;
++    return 0;
++}
++static int settings_delete(const char *key)
++{
++    assert(!strcmp(key,"fota/pending"));
++    record_size=0;
++    return 0;
++}
++static ssize_t load_bytes(void *ctx,void *p,size_t n)
++{
++    assert(ctx==record && n==record_size);
++    memcpy(p,record,n);
++    return n;
++}
++static int settings_load_subtree_direct(const char *key,int (*cb)(const char *,size_t,settings_read_cb,void *,void *),void *param)
++{
++    assert(!strcmp(key,"fota"));
++    return record_size ? cb("pending",record_size,load_bytes,record,param) : 0;
++}
++#include "dfu/trial.c"
+ #include "dfu/firmware_update.c"
+ 
+ static struct update_event last;
+@@ -132,6 +190,73 @@ static void listener(const struct update_event *e)
+     last = *e;
+ }
+ 
++/** @brief Model a reset by clearing volatile state while retaining only simulated NVS. */
++static void simulate_boot(bool trial, bool io_ok, uint32_t route)
++{
++    ticket = (struct trial_record){0};
++    initialized = outcome_pending = heartbeat = 0;
++    storage_ok = false;
++    now = 0;
++    swap = trial ? BOOT_SWAP_TYPE_REVERT : BOOT_SWAP_TYPE_NONE;
++    confirmed = !trial;
++    offset = trial ? 0 : 8192;
++    update_health_bind(9, route);
++    update_health_started(io_ok);
++    trial_monitor();
++}
++
++/** @brief Exercise success, interruption, rejection and recovery across boots. */
++static void boot_cases(void)
++{
++    unsigned char saved[128];
++    struct trial_record pending;
++    struct update_outcome o;
++    assert(record_size==sizeof(pending));
++    memcpy(saved,record,record_size);
++    memcpy(&pending,saved,sizeof(pending));
++    health_test=true;
++    const char *cases[]={"normal","late","flap","unhealthy","io","wrong_route","confirm_error","mismatch","rejected","corrupt_record","manual","confirmed_reset"};
++    for (size_t i=0;i<ARRAY_SIZE(cases);i++) {
++        mode=cases[i];
++        record_size=IS("manual") ? 0 : sizeof(pending);
++        memcpy(record,saved,record_size);
++        if (IS("corrupt_record")) record[0]^=1;
++        active_minor=IS("rejected") ? 2 : pending.target.minor;
++        active_size=pending.size + (IS("mismatch") ? 1 : 0);
++        resets=writes=0;
++        write_error=IS("confirm_error") ? -EIO : 0;
++        simulate_boot(!IS("rejected") && !IS("confirmed_reset"),!IS("io"),IS("wrong_route") ? 987 : 123);
++        if (IS("manual")) {
++            assert(!resets && !writes && !confirmed && !outcome_pending);
++        } else if (IS("rejected")) {
++            assert(!resets && !writes && update_health_poll(9,&o) && !strcmp(o.status,"not_applied"));
++        } else if (IS("normal") || IS("late") || IS("flap") || IS("confirmed_reset")) {
++            assert(!resets && confirmed && swap==BOOT_SWAP_TYPE_NONE && !record_size);
++            assert(writes==(IS("confirmed_reset") ? 0 : 1));
++            if (IS("late")) assert(now>=70000);
++            if (IS("flap")) assert(now>=37500);
++            if (IS("normal")) assert(now==30000);
++            update_health_bind(11,321);
++            assert(!update_health_poll(11,&o));
++            update_health_bind(12,123);
++            assert(update_health_poll(12,&o) && !strcmp(o.status,"confirmed") && o.id==14 && !o.result);
++            assert(!update_health_poll(12,&o));
++            simulate_boot(false,true,123);
++            assert(!resets && !outcome_pending);
++        } else {
++            assert(resets==1 && !confirmed && swap==BOOT_SWAP_TYPE_REVERT);
++            if (IS("unhealthy") || IS("wrong_route")) assert(now==120000);
++            if (IS("io") || IS("unhealthy") || IS("wrong_route") || IS("confirm_error")) {
++                active_minor=2;
++                simulate_boot(false,true,123);
++                assert(resets==1 && update_health_poll(9,&o) && !strcmp(o.status,"rolled_back") && o.id==14);
++                assert(!record_size);
++            }
++        }
++        printf("PASS boot %s\n",mode);
++    }
++}
++
+ int main(int argc, char **argv)
+ {
+     assert(argc==6);
+@@ -155,6 +280,10 @@ int main(int argc, char **argv)
+     assert(download_parse(&transfer,"ftp://user:pass@host/a") == -EINVAL);
+     assert(download_parse(&transfer,"ftp://host/a\r\nDELE b") == -EINVAL);
+     assert(download_parse(&transfer,"mqtt://host/file") == -ENOTSUP);
++    update_health_started(true);
++    update_health_bind(9,123);
++    if (!setjmp(done)) firmware_tid(NULL,NULL,NULL);
++    assert(atomic_get(&initialized));
+     confirmed = false;
+     assert(firmware_update_prepare(argv[2],14,9,listener)==-EPERM);
+     confirmed = true;
+@@ -167,16 +296,20 @@ int main(int argc, char **argv)
+     assert(!firmware_update_prepare(argv[2],14,9,listener));
+     assert(firmware_update_prepare(argv[2],14,9,listener)==-EBUSY);
+     firmware_update_start(true);
+-    if (!setjmp(done)) firmware_tid(NULL,NULL,NULL);
++    assert(!k_sem_take(&update_start,K_FOREVER));
++    if (!setjmp(done)) process_update();
++    if (resets) dfu_release();
+     printf("%s result=%d protocol=%d attempts=%d\n",mode,last.result,last.protocol_code,attempts);
+     fflush(stdout);
+-    assert(!dfu_busy() && !pins && !open_count && !resets && releases==attempts);
++    assert(!dfu_busy() && !pins && !open_count && releases==attempts);
+     assert(attempts==atoi(argv[3]) && retry_count==attempts-1 && last.result==atoi(argv[4]));
+     if (last.result) {
+         assert(!strcmp(last.status,"failed") && !writes && swap==BOOT_SWAP_TYPE_NONE);
+-        assert(!erases || sys_get_le32(flash+8192)==UINT32_MAX);
++        assert(!resets);
++        if (!IS("nvs")) assert(!erases || sys_get_le32(flash+8192)==UINT32_MAX);
++        if (IS("same") || IS("older")) assert(!erases);
+     } else {
+-        assert(!strcmp(last.status,"ready") && last.progress==100 && progress>=1);
++        assert(resets==1 && record_size && !strcmp(last.status,"rebooting") && last.progress==100 && progress>=1);
+         assert(writes==1 && swap==BOOT_SWAP_TYPE_TEST);
+         FILE *f=fopen(argv[5],"rb");
+         assert(f);
+@@ -187,6 +320,7 @@ int main(int argc, char **argv)
+         if (i%16) assert(flash[i]==0xff);
+         assert(flash[sizeof(flash)-1]==0xff);
+     }
++    if (IS("good") && !getenv("IOT_EDGE_SIGNED_BIN")) boot_cases();
+     if (IS("timeout")) assert(now==65000);
+     if (IS("404") || IS("oversize") || IS("missing")) assert(!erases);
+     return 0;
+diff --git a/tests/update/run.py b/tests/update/run.py
+index 17510d6..816b72e 100644
+--- a/tests/update/run.py
++++ b/tests/update/run.py
+@@ -16,7 +16,8 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
+ here = Path(__file__).resolve().parent
+ root = here.parents[1]
+ payload = bytes(range(256)) * 1828 + b"trailer boundary"
+-body = struct.pack("<IIHHII", 0x96f3b83d, 0, 1024, 0, len(payload), 0).ljust(1024, b"\0") + payload
++body = struct.pack("<IIHHII", 0x96f3b83d, 0, 1024, 0, len(payload), 0) + bytes([0, 4])
++body = body.ljust(1024, b"\0") + payload
+ key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+ pss = padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32)
+ signature = key.sign(body, pss, hashes.SHA256())
+@@ -56,6 +57,8 @@ class Peer(socketserver.StreamRequestHandler):
+         data = bytearray(success if path in ("good", "recover", "restart") else image)
+         if path == "corrupt":
+             data[3333] ^= 1
++        if path in ("same", "older"):
++            data[21] = 2 if path == "same" else 1
+         if path == "magic":
+             data[0] ^= 1
+         if path == "tlv":
+@@ -106,7 +109,7 @@ class Server(socketserver.ThreadingTCPServer):
+ with tempfile.TemporaryDirectory() as tmp:
+     for h in ("zephyr/dfu/mcuboot zephyr/types zephyr/storage/flash_map zephyr/sys/atomic "
+               "zephyr/sys/reboot zephyr/shell/shell bootutil/bootutil_public zephyr/net/socket "
+-              "zephyr/kernel zephyr/sys/fdtable zephyr/sys/byteorder zephyr/logging/log").split():
++              "zephyr/kernel zephyr/settings/settings zephyr/sys/fdtable zephyr/sys/byteorder zephyr/logging/log").split():
+         p = Path(tmp, h + ".h")
+         p.parent.mkdir(exist_ok=True, parents=True)
+         p.touch()
+@@ -121,7 +124,7 @@ with tempfile.TemporaryDirectory() as tmp:
+                     "-fsanitize=address,undefined", "-I", tmp, "-I", root/"include", "-I", root/"src",
+                     here/"checks.c", "-o", exe], check=True)
+     for scheme, cases in [
+-        ("http", [("good",1,0), ("restart",2,0), ("protected",1,errno.EBADMSG), ("recover",3,0), ("short",3,errno.ECONNRESET),
++        ("http", [("good",1,0), ("same",1,errno.EALREADY), ("older",1,errno.EPERM), ("nvs",1,errno.EIO), ("restart",2,0), ("protected",1,errno.EBADMSG), ("recover",3,0), ("short",3,errno.ECONNRESET),
+                   ("404",1,errno.ENOENT), ("403",1,errno.EACCES), ("500",3,errno.EAGAIN),
+                   ("magic",1,errno.EBADMSG), ("corrupt",1,errno.EBADMSG), ("tlv",1,errno.EBADMSG),
+                   ("chunked",1,errno.ENOTSUP), ("duplicate",1,errno.EPROTO), ("oversize",1,errno.EFBIG),

@@ -122,7 +122,7 @@ The `type` field identifies the report group. Fixed-point integers avoid unneces
 |---|---|
 | `gnss` | `latitude_e6`, `longitude_e6` (degrees × 10⁶), `altitude_mm`, `speed_mm_s`, `satellites`, `fix`, `simulated` |
 | `sensors` | `temperature_mc` (millidegrees Celsius; e.g. 33813 = 33.813 °C) |
-| `io` | `state` (logical I/O bitmask; current button input represented by bit 0) |
+| `io` | `state` (input bitmap from `io_get()`, B1 on bit 0) |
 | `system` | `uptime_sec`, `app_version`, `network_state`, `tcp_state` |
 
 Representative payloads from target logs and the browser subscriber:

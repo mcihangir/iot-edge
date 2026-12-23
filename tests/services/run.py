@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp, "zephyr", header + ".h")
         path.parent.mkdir(exist_ok=True, parents=True)
         path.touch()
-    for header in ("telemetry_manager app_io pwm_led http_server modem_manager").split():
+    for header in ("telemetry_manager io board_demo http_server modem_manager").split():
         Path(tmp, header + ".h").touch()
     for flags in ([], ["-DCONFIG_TASK_WDT=1", "-DCONFIG_APP_CONFIG_RUNTIME=1"]):
         for name in ("tcp", "mqtt", "startup"):

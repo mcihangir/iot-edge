@@ -1,5 +1,11 @@
 # 07 — MQTT Client Service
 
+[Full firmware downloads over HTTP and FTP](26_firmware_update.md)
+
+The subscribed MQTT loop provides a session heartbeat to update supervision.
+The response mailbox carries the final boot outcome after reconnect. A change of
+broker, port, user, client ID or command topic prevents replay to that route.
+
 **Project:** IoT-Edge · Zephyr v4.5.0 (includes earlier v4.3.0 examples) · STM32 NUCLEO-H563ZI  
 **Updated:** 2026-12-14  
 **Status:** DNS, MQTT connection, subscription acknowledgement and outbound telemetry demonstrated on target. Inbound application commands and active-session configuration updates are not yet verified.
@@ -168,7 +174,7 @@ flowchart TD
 | `MQTT_EVT_PUBLISH` | Read fragments with a 5 s total deadline. Log byte count at debug level |
 | `MQTT_EVT_PINGRESP` | Broker response to keepalive ping |
 
-The receive callback currently provides no authenticated application-command execution. Receiving a command payload was not separately demonstrated in the final test.
+The [Command Manager](24_command_manager.md) receives complete JSON commands on the configured subscription through a nonblocking FIFO. Replies use a separate FIFO and the derived response topic. Telemetry stays on Zbus. Commands are active even on the default public broker. Broker and board validation are pending.
 
 ### 5.1 Blocking behavior
 

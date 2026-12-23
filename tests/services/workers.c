@@ -194,6 +194,20 @@ static int mqtt_publish(struct mqtt_client *c,struct mqtt_publish_param *p)
 static void mqtt_abort(struct mqtt_client *c) { assert(!close(c->transport.tcp.sock)); }
 static int mqtt_read_publish_payload(struct mqtt_client *c,uint8_t *p,size_t n)
 { return recv(c->transport.tcp.sock,p,n,MSG_DONTWAIT); }
+#include "command_manager.h"
+#define K_MSGQ_DEFINE(name, size, depth, align) static int name
+#define k_msgq_purge(q) ((void)(q))
+#define k_msgq_get(q, data, wait) (-ENOMSG)
+#define k_msgq_put(q, data, wait) ((void)(data), -ENOMSG)
+int command_manager_submit(const void *data, size_t len, uint32_t session, command_sink_t sink)
+{
+    (void)data;
+    (void)len;
+    (void)session;
+    (void)sink;
+    assert(0 && "unexpected command in telemetry test");
+    return -EINVAL;
+}
 #include "services/mqtt/mqtt_client.c"
 #endif
 int main(void)

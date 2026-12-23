@@ -1,6 +1,12 @@
 # IoT Edge
 
-> **20 December 2026 · MCUboot v2.5.0** — [Build and initial flash](docs/21_mcuboot_sysbuild.md) · [Board test and rollback](docs/22_mcuboot_rollback.md). The last observed running image was v0.1.0 after the successful v0.2.0 trial. Keep Sysbuild enabled in Workbench and use `build/primary`.
+[0.4.0 · automatic HTTP and FTP firmware updates, migration and rollback](docs/26_firmware_update.md)
+
+> [Digital I/O and PWM](docs/25_peripherals.md) · Board behavior lives in `src/board_demo.c`. Run a pristine build after moving the source.
+
+> [Command Manager](docs/24_command_manager.md) · Send JSON to the configured MQTT subscription and read replies on the derived response topic. The existing shell is unchanged. Commands are active on the default public broker.
+
+> **20 December 2026 · MCUboot v2.5.0** — [Build and initial flash](docs/21_mcuboot_sysbuild.md) · [Board test and rollback](docs/22_mcuboot_rollback.md). Chapter 22 describes the earlier v0.2.0 trial. The later UART capture reported v0.3.0 before this refactor. Keep Sysbuild enabled in Workbench and use `build/primary`.
 
 Zephyr application for STM32 NUCLEO-H563ZI and Telit LE910C4-WWX. The application selects between wired Ethernet and USB CDC-ECM. The modem worker owns AT transactions and manages CID 1. TCP and MQTT keep their threads and rebuild sockets after route changes.
 

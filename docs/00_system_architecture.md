@@ -10,7 +10,7 @@ IoT-Edge is a modular embedded connectivity platform and a practical Zephyr lear
 
 ### Firmware startup
 
-On reset MCUboot checks the image and swap state before entering the Zephyr application in Slot 0. Sysbuild produces both images. The application restores its separate Settings/NVS records. The [build profile](21_mcuboot_sysbuild.md) and [hardware trial](22_mcuboot_rollback.md) cover this path. The [DFU Manager](23_dfu_manager.md) controls staged upgrades from the local shell. Remote transport remains future work.
+On reset MCUboot checks the image and swap state before entering the Zephyr application in Slot 0. Sysbuild produces both images. The application restores its separate Settings/NVS records. The [build profile](21_mcuboot_sysbuild.md) and [hardware trial](22_mcuboot_rollback.md) cover this path. The [DFU Manager](23_dfu_manager.md) controls staged upgrades. The [Command Manager](24_command_manager.md) accepts JSON over MQTT. One command worker dispatches requests. Only the MQTT worker publishes replies. The [firmware update worker](26_firmware_update.md) streams HTTP or FTP files to Slot 1 and supervises automatic trials on the same worker.
 
 ## 2. Current architecture
 
@@ -26,7 +26,7 @@ flowchart TD
   CFG -->|snapshot / events| TCP[TCP Client]
   GNSS[Simulated GNSS] --> TM
   SENSOR[Temperature provider] --> TM
-  IO[GPIO / I/O provider] --> TM
+  IO[Digital inputs] --> TM
   SYS[System and service states] --> TM
   MODEL[Shared data_types.h] -. types .-> TM
   MODEL -. types .-> HTTP
@@ -66,17 +66,18 @@ The JSON module is a synchronous codec, not a thread or a publisher; the Telemet
 | Component | Current behavior | Next work |
 |---|---|---|
 | Network Manager | Ethernet and ECM priority, DHCP, DNS and route generation | Verify ordered handover on target |
-| Device providers | GPIO, PWM, UART, MCU temperature, simulated GNSS, I/O, system info | Physical GNSS, more sensors, DMA |
+| Device providers | Digital I/O, PWM output, MCU temperature, simulated GNSS, system info | Physical GNSS, more sensors, DMA |
 | Configuration Manager | Embedded defaults, validated RAM snapshots, field/JSON updates, events, per-service persistence | Remaining persistence acceptance; factory reset deferred |
 | JSON Schema | Single shared application models, native descriptors and generic encode/decode | Boundary and schema compatibility tests |
 | Telemetry Manager | Four independent reporting periods; Zbus publication | Runtime scheduling stress tests |
 | MQTT Client | MQTT 3.1.1, session guards, QoS 0, runtime updates, reconnect | External delivery and closure regression |
 | TCP Client | Persistent IPv4 session, reconnect, Zbus subscriber and newline framing | Target regression and receive parser |
 | HTTP Server | Embedded UI, status, GNSS, system info, service configuration endpoints | Concurrency/security/resource tests |
-| TCP Server / UDP / HTTP Client / FTP Client | Configuration contract only | Implement transport services |
+| HTTP and FTP clients | On-demand full-image downloads | Board acceptance |
+| TCP Server / UDP | Configuration contract only | Implement transport services |
 | Modem Manager | USB hot-plug, serialized AT, SIM, registration, CID 1 and ECM | Extended power-cycle testing |
 | USB cellular data | CDC-ECM, automatic selection, context DNS with DHCP fallback | Long-duration traffic checks |
-| Command Manager / SMF | Deferred | Reconsider after network lifecycle work |
+| Command Manager | Static FIFO and worker | GPIO, downloads, staged trial and reset. SMF remains deferred. |
 
 ## 5. Configuration and IPC
 
@@ -86,7 +87,7 @@ The outbound Zbus channel carries bounded encoded JSON messages. Message Subscri
 
 ## 6. Startup and execution
 
-`main()` initializes configuration, Network Manager, HTTP Server, TCP Client, PWM, application I/O, Telemetry Manager and MQTT Client (subject to build options). Static peripheral threads may execute before `main()`. HTTP startup does not require DHCP to have finished. MQTT waits for network readiness; the telemetry producer can run without Internet access. There is no separate System Manager or Configuration Manager worker thread in the current implementation.
+`main()` initializes configuration, Network Manager, HTTP Server, TCP Client, digital I/O, board demonstrations, Telemetry Manager, MQTT Client and Modem Manager. The [board threads](25_peripherals.md) start explicitly after digital I/O setup. HTTP startup does not require DHCP to have finished. MQTT waits for network readiness; the telemetry producer can run without Internet access. There is no separate System Manager or Configuration Manager worker thread in the current implementation.
 
 | Context | Responsibility |
 |---|---|
@@ -97,7 +98,9 @@ The outbound Zbus channel carries bounded encoded JSON messages. Message Subscri
 | MQTT thread | Own MQTT session and subscriber queue |
 | TCP thread | Persistent socket lifecycle and independent subscriber queue |
 | Zephyr HTTP server | Static resources and API callbacks |
-| Peripheral threads / interrupts | Sampling, hardware events and output control |
+| Digital demo | Input event wait with a periodic deadline |
+| Optional PWM ramp | Three-millisecond duty steps |
+| Command worker | JSON validation, dispatch and reply callbacks |
 
 See `prj.conf`, Kconfig and generated build `.config` for actual thread and resource budgets.
 
@@ -119,7 +122,10 @@ iot-edge/
     config_manager/config_storage.h
     ipc/app_zbus.c
     network/network_manager.c
-    peripherals/
+    peripherals/io.c
+    peripherals/pwm.c
+    board_demo.c
+    command/command_manager.c
     sensors/
     services/http/http_server.c
     services/mqtt/mqtt_client.c
@@ -148,11 +154,11 @@ The embedded browser assets are generated into gzip include files at build time.
 | 4 | TCP Client persistent connection | Implemented in source; target regression pending |
 | 5 | Zephyr Settings / NVS | Implemented; host simulation, target build, Shell save and reset/restore passed; power-cycle / Web checks pending |
 | 6 | Service state reporting | Planned |
-| 7 | TCP Server / UDP / HTTP Client / FTP Client | Configuration ready, transport pending |
-| 8 | Command Manager | Deferred by project decision |
+| 7 | TCP Server / UDP | Configuration ready, transport pending |
+| 8 | Command Manager | Implemented, target verification pending |
 | 9 | SMF / UART DMA | Planned learning topics |
 | 10 | USB Host and multiple interfaces | Ethernet and cellular implemented. Wi-Fi policy only |
-| 11 | Security, watchdog, diagnostics, FOTA | Planned |
+| 11 | Security, watchdog, diagnostics, FOTA | Automatic full FOTA in source. Field hardening pending |
 
 See [TCP Client](09_tcp_client.md) for the implemented lifecycle and [JSON Schema](08_json_schema.md) for the shared model refactoring. See [Modem Manager](16_modem_manager.md) and [Network Manager](17_network_manager.md) for current behavior. Finish outstanding persistence acceptance checks separately. Factory reset is deferred by project decision.
 

@@ -5,12 +5,14 @@
  */
 
 #include <errno.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/reboot.h>
 #include <bootutil/bootutil_public.h>
 
 #include "dfu_manager.h"
+#include "staging.h"
 
 /* Never queue a second command behind flash I/O. */
 static atomic_t busy;
@@ -55,6 +57,21 @@ static int read_secondary(struct dfu_status *status)
     if (offset >= size || (offset == 0U && status->swap_type != BOOT_SWAP_TYPE_REVERT)) {
         return -EIO;
     }
+    /* Distinguish missing candidate magic from a physical flash read error. */
+    const struct flash_area *slot;
+    uint8_t magic[4];
+    int rc = flash_area_open(PARTITION_ID(slot1_partition), &slot);
+    if (rc) {
+        return rc;
+    }
+    rc = flash_area_read(slot, offset, magic, sizeof(magic));
+    flash_area_close(slot);
+    if (rc) {
+        return rc;
+    }
+    if (sys_get_le32(magic) != 0x96f3b83dU) {
+        return -ENOENT;
+    }
     return read_header(PARTITION_ID(slot1_partition), size - offset, &status->secondary);
 }
 
@@ -91,16 +108,41 @@ static int check_secondary_trailer(void)
     return 0;
 }
 
-int dfu_manager_request_test(void)
+/** @brief Reserve both slots during a complete transfer, including retries. */
+int dfu_reserve(void)
 {
     struct dfu_status status;
-
     if (!atomic_cas(&busy, 0, 1)) {
         return -EBUSY;
     }
     int rc = read_running(&status);
+    if (!rc && (status.swap_type != BOOT_SWAP_TYPE_NONE || !status.confirmed)) {
+        rc = -EPERM;
+    }
+    if (rc) {
+        atomic_clear(&busy);
+    }
+    return rc;
+}
 
-    if (rc == 0 && (status.swap_type != BOOT_SWAP_TYPE_NONE || !status.confirmed)) {
+/** @brief Release the exclusive DFU guard. */
+void dfu_release(void)
+{
+    atomic_clear(&busy);
+}
+
+/** @brief Check for an active operation before accepting a deferred reboot. */
+bool dfu_busy(void)
+{
+    return atomic_get(&busy) != 0;
+}
+
+/** @brief Schedule a staged image with the guard already held. */
+int dfu_schedule_locked(void)
+{
+    struct dfu_status status = {0};
+    int rc = read_running(&status);
+    if (!rc && (status.swap_type != BOOT_SWAP_TYPE_NONE || !status.confirmed)) {
         rc = -EPERM;
     }
     if (rc == 0) {
@@ -115,7 +157,16 @@ int dfu_manager_request_test(void)
             rc = -EIO;
         }
     }
-    atomic_clear(&busy);
+    return rc;
+}
+
+int dfu_manager_request_test(void)
+{
+    int rc = dfu_reserve();
+    if (!rc) {
+        rc = dfu_schedule_locked();
+        dfu_release();
+    }
     return rc;
 }
 
@@ -155,6 +206,21 @@ int dfu_manager_confirm(void)
         } else {
             rc = confirm_trial();
         }
+    }
+    atomic_clear(&busy);
+    return rc;
+}
+
+/** @brief Recheck boot state and reset under one reservation to avoid a concurrent confirmation. */
+int dfu_revert_trial(void)
+{
+    if (!atomic_cas(&busy, 0, 1)) {
+        return -EBUSY;
+    }
+    int rc = -EPERM;
+    if (mcuboot_swap_type() == BOOT_SWAP_TYPE_REVERT && !boot_is_img_confirmed()) {
+        sys_reboot(SYS_REBOOT_COLD);
+        rc = -EIO;
     }
     atomic_clear(&busy);
     return rc;

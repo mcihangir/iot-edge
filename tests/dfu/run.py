@@ -8,7 +8,7 @@ import tempfile
 here = Path(__file__).resolve().parent
 root = here.parents[1]
 with tempfile.TemporaryDirectory() as tmp:
-    for h in ("zephyr/dfu/mcuboot zephyr/types zephyr/storage/flash_map zephyr/sys/atomic "
+    for h in ("zephyr/dfu/mcuboot zephyr/sys/byteorder zephyr/types zephyr/storage/flash_map zephyr/sys/atomic "
               "zephyr/sys/reboot zephyr/shell/shell bootutil/bootutil_public").split():
         p = Path(tmp, h + ".h")
         p.parent.mkdir(exist_ok=True, parents=True)

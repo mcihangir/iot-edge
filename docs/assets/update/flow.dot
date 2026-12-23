@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+digraph fota {
+ graph [bgcolor="#f7fafc", pad=0.30, nodesep=0.3, ranksep=0.38]
+ node [shape=box,style="rounded,filled",color="#b4c8d5",fillcolor="white",fontcolor="#18354e",fontname="Helvetica",fontsize=12,margin="0.20,0.11"]
+ edge [color="#507487",fontname="Helvetica",fontsize=10,fontcolor="#24445a",arrowsize=.7]
+ cmd [label="MQTT   ·   firmware.update\nReserve confirmed idle image pair",fillcolor="#143d58",fontcolor="white"]
+ work [label="Update worker   ·   300 s budget\nPin route and connect",fillcolor="#dcedff"]
+ http [label="HTTP GET\n200 + Content-Length"]
+ ftp [label="FTP   ·   anonymous\nTYPE I + SIZE + PASV + RETR"]
+ flash [label="Slot 1   ·   1 KiB receive buffer\nErase on demand · read back writes\nKeep first 16 bytes in RAM"]
+ verify [label="Verify MCUboot image\nSize + TLVs + SHA-256\nCommit header · save ticket · TEST"]
+ ready [label="rebooting   ·   wait 2 s\nRecheck TEST · cold reset",fillcolor="#cdf1e6"]
+ boot [label="MCUboot signature check\nBoot trial with pending ticket"]
+ health [label="Startup + I/O + subscribed session\n30 s uptime · 10 s stable · 120 s limit",fillcolor="#dcedff"]
+ confirm [label="Confirm + verify NONE\nReport confirmed",fillcolor="#cdf1e6"]
+ revert [label="Recheck REVERT and reset\nReport rolled_back on prior build",fillcolor="#fff0d7"]
+ retry [label="Transient failure\nClose transfer · wait 5 s or 15 s",fillcolor="#fff0d7"]
+ failed [label="failed   ·   release reservation\nCheck boot flags on TEST I/O error",fillcolor="#ffe3df"]
+ cmd -> work [label="  accepted"]
+ work -> http
+ work -> ftp
+ http -> flash
+ ftp -> flash
+ flash -> verify -> ready -> boot -> health
+ health -> confirm [label="  pass"]
+ health -> revert [label="  failure or timeout"]
+ work -> retry [label="  network"]
+ flash -> retry [label="  interrupted"]
+ retry -> work [label="  restart",constraint=false]
+ retry -> failed [label="  limit"]
+ verify -> failed [label="  invalid"]
+ flash -> failed [label="  flash error"]
+ {rank=same; http; ftp; retry}
+ {rank=same; ready; failed}
+}

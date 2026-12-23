@@ -102,10 +102,9 @@ For a module spanning multiple C files, use `LOG_MODULE_REGISTER()` in exactly o
 | `src/main.c` | `main` |
 | `src/network/network_manager.c` | `network_manager` |
 | `src/services/tcp/tcp_client.c` | `tcp_client` |
-| `src/peripherals/gpio_led.c` | `gpio_led` |
-| `src/peripherals/gpio_button.c` | `gpio_button` |
-| `src/peripherals/pwm_led.c` | `pwm_led` |
-| `src/peripherals/uart_service.c` | `uart_service` |
+| `src/peripherals/io.c` | `io` |
+| `src/board/board_demo.c` | `board_demo` |
+| `src/command/command_manager.c` | `command_manager` |
 | `src/sensors/temperature_sensor.c` | `temperature_sensor` |
 | `src/config_manager/config_manager.c` | `config_manager` |
 | `src/services/http/http_server.c` | `http_server` |

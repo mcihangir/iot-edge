@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+digraph routing {
+ graph [pad=.25,nodesep=.25,ranksep=.45,bgcolor="#f7fafc"]
+ node [shape=box,style="rounded,filled",fillcolor="#ffffff",color="#b3c9da",fontname="Helvetica",fontcolor="#153654",fontsize=12,margin=".18,.12"]
+ edge [color="#58748a",arrowsize=.7,fontname="Helvetica",fontsize=10,fontcolor="#38566b"]
+ input [label="B1 · PC13\nActive edge"]
+ read [label="io\nInput 1",fillcolor="#d9edff"]
+ telemetry [label="Telemetry\nstate bit 0"]
+ demo [label="Digital demo\nInput event + 1 s deadline",fillcolor="#163f5b",fontcolor="white"]
+ mqtt [label="Command Manager\nio.set · channel 1"]
+ ramp [label="PWM ramp\n1% every 3 ms",fillcolor="#163f5b",fontcolor="white"]
+ out [label="io\nOutput 1 · write / toggle",fillcolor="#d9edff"]
+ tick [label="io\nOutput 2 · toggle only",fillcolor="#d9edff"]
+ pwm [label="pwm\nChannel 1 · duty %",fillcolor="#d9edff"]
+ yellow [label="PF4 · LD2",fillcolor="#ffefbf"]
+ red [label="PG4 · LD3",fillcolor="#ffdad6"]
+ green [label="PB0 · LD1",fillcolor="#cdf3de"]
+ input -> read
+ read -> telemetry [label="sample"]
+ read -> demo [label="semaphore"]
+ {rank=same; mqtt; demo; ramp}
+ mqtt -> out [label="set"]
+ demo -> out [label="B1"]
+ demo -> tick [label="deadline"]
+ ramp -> pwm
+ out -> yellow; tick -> red; pwm -> green
+}

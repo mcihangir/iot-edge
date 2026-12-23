@@ -33,14 +33,37 @@ static struct boot_swap_state secondary = {3, 1, 3, 3, 0}, primary = {1, 2, 1, 3
 static int swap = BOOT_SWAP_TYPE_NONE, writes, resets, trailer_error, write_error, bad_id;
 static bool confirmed = true, skip_write;
 static size_t offset = 8192;
-static uint32_t payload = 480000;
+static uint32_t payload = 480000, active_size = 465000;
+static uint8_t active_minor = 2;
 
 typedef int atomic_t;
 #define atomic_cas(p, old, value) (*(p) == (old) ? (*(p) = (value), true) : false)
+#define atomic_get(p) (*(p))
 #define atomic_clear(p) (*(p) = 0)
 int mcuboot_swap_type(void) { return swap; }
 bool boot_is_img_confirmed(void) { return confirmed; }
+#ifdef UPDATE_TEST
+static void sys_reboot(int type);
+static uint32_t sys_get_le32(const uint8_t *p);
+struct flash_area;
+static int flash_area_open(int id, const struct flash_area **a);
+static int flash_area_read(const struct flash_area *a, size_t off, void *p, size_t n);
+static void flash_area_close(const struct flash_area *a);
+#else
 void sys_reboot(int type) { assert(type == SYS_REBOOT_COLD); resets++; }
+struct flash_area { int unused; };
+static struct flash_area fake;
+static int raw_error;
+static uint32_t magic_word = 0x96f3b83d;
+static uint32_t sys_get_le32(const uint8_t *p) { (void)p; return magic_word; }
+static int flash_area_open(int id, const struct flash_area **a) { assert(id==slot1_partition); *a=&fake; return 0; }
+static int flash_area_read(const struct flash_area *a, size_t off, void *p, size_t n)
+{
+    assert(a==&fake && off==offset && p && n==4);
+    return raw_error;
+}
+static void flash_area_close(const struct flash_area *a) { assert(a==&fake); }
+#endif
 size_t boot_get_image_start_offset(uint8_t id) { assert(id == slot1_partition); return offset; }
 
 int boot_read_swap_state_by_id(int id, struct boot_swap_state *out)
@@ -56,8 +79,8 @@ int boot_read_bank_header(uint8_t id, struct mcuboot_img_header *h, size_t size)
         return -EIO;
     }
     *h = (struct mcuboot_img_header){.mcuboot_version = 1};
-    h->h.v1.image_size = id == slot0_partition ? 465000 : payload;
-    h->h.v1.sem_ver.minor = id == slot0_partition ? 2 : 3;
+    h->h.v1.image_size = id == slot0_partition ? active_size : payload;
+    h->h.v1.sem_ver.minor = id == slot0_partition ? active_minor : 3;
     return 0;
 }
 
@@ -99,8 +122,18 @@ int main(void)
 {
     struct dfu_status s;
     assert(dfu_manager_get_status(NULL) == -EINVAL);
+    assert(dfu_revert_trial()==-EPERM && !resets);
     assert(cmd_status(NULL, 1, NULL) == 0);
     assert(cmd_confirm(NULL, 1, NULL) == 0);
+#ifndef UPDATE_TEST
+    magic_word = 0xffffffff;
+    assert(dfu_manager_get_status(&s)==0 && s.secondary_rc==-ENOENT);
+    assert(dfu_manager_request_test()==-ENOENT);
+    raw_error=-EIO;
+    assert(dfu_manager_get_status(&s)==0 && s.secondary_rc==-EIO);
+    raw_error=0;
+    magic_word=0x96f3b83d;
+#endif
     bad_id = slot0_partition;
     assert(dfu_manager_request_test() == -EIO);
     bad_id = slot1_partition;
@@ -160,4 +193,5 @@ int main(void)
     assert(cmd_reboot(NULL, 1, NULL) == -EIO); /* Mock reset returns. */
     assert(resets == 1 && writes == 5);
     puts("PASS: DFU guard, header, trailer, trial, confirmation and reset paths");
+    return 0;
 }

@@ -38,6 +38,9 @@ Older subsystem chapters and images retain historical examples from the 4.3 migr
 | [21](21_mcuboot_sysbuild.md) | MCUboot, Sysbuild, Flash and signing |
 | [22](22_mcuboot_rollback.md) | Manual test upgrade and rollback on hardware |
 | [23](23_dfu_manager.md) | Local DFU commands and board acceptance |
+| [24](24_command_manager.md) | Command Manager, JSON requests and MQTT replies |
+| [25](25_peripherals.md) | Digital I/O, PWM, board behavior and migration |
+| [26](26_firmware_update.md) | Automatic full updates, trial supervision, error recovery and board test |
 
 ## Parallel application checks
 

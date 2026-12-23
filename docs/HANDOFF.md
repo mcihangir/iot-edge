@@ -1,6 +1,15 @@
 # IoT Edge · Connectivity release candidate · 16 December 2026
 
-> **20 December 2026 · MCUboot v2.5.0** — [Build and initial flash](21_mcuboot_sysbuild.md) · [Board test and rollback](22_mcuboot_rollback.md). The last observed running image was v0.1.0 after the successful v0.2.0 trial. Keep Sysbuild enabled in Workbench and use `build/primary`.
+[Automatic full firmware downloads over HTTP and FTP](26_firmware_update.md)
+
+Version 0.4.0 adds supervised automatic trials. Follow chapter 26 for the one-time
+migration from 0.3.0 and use a higher version for the first automated test.
+
+> [Digital I/O and PWM](25_peripherals.md) · Board behavior lives in `src/board_demo.c`. Run a pristine build after moving the source.
+
+> [Command Manager](24_command_manager.md) · Send JSON to the configured MQTT subscription and read replies on the derived response topic. The existing shell is unchanged. Commands are active on the default public broker.
+
+> **20 December 2026 · MCUboot v2.5.0** — [Build and initial flash](21_mcuboot_sysbuild.md) · [Board test and rollback](22_mcuboot_rollback.md). Chapter 22 describes the earlier v0.2.0 trial. The later UART capture reported v0.3.0 before this refactor. Keep Sysbuild enabled in Workbench and use `build/primary`.
 
 > **19 December 2026 update** — [Current service isolation, recovery and target tests](20_service_isolation.md). This update supersedes older retry, startup and service coordination examples.
 
@@ -10,7 +19,7 @@ See [Wi-Fi, MQTT and FTP credentials](19_credentials.md) for the current v1 sche
 
 ## Updating an existing application
 
-1. Preserve local edits and use the existing feature/mcuboot-sysbuild checkout. This documentation update assumes the working application, sysbuild.conf and startup version change are already present.
+1. Preserve local edits and use the supplied main baseline c580fbd. This documentation update assumes the working application, sysbuild.conf and startup version change are already present.
 2. Merge the contents directly into applications/iot-edge. Keep the existing .git and dependency repositories. The separate [manifest patch](../patches/mcuboot/README.md) is already reflected in the tested workspace.
 3. In the active Zephyr shell, run the read-only check and build from the application directory.
 

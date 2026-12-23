@@ -1,9 +1,13 @@
 # Illustration index
 
+[Full firmware downloads over HTTP and FTP](update/flow.dot)
+
 All SVG/PNG assets in the 6 December source archive are retained byte-for-byte. The 7 December documentation update adds four SVG diagrams for persistent configuration. Files are organized by subsystem. `historical/` subfolders contain older diagrams with superseded configuration, startup, or roadmap assumptions. The target architecture and proposed SMF drawings are conceptual, not a current implementation inventory. The numbered Markdown chapters contain the current contracts. Diagrams in the chapters may also use Mermaid; these are source text, rendered by compatible Markdown viewers.
 
 | Folder | Content |
 |---|---|
+| `peripherals/` | [Board routing](peripherals/routing.svg) · [DOT](peripherals/routing.dot) |
+| `command_manager/` | [Dispatch and ownership](command_manager/flow.svg) · [DOT](command_manager/flow.dot) |
 | `mcuboot/` | [Flash layout](mcuboot/layout.svg) · [Test and revert](mcuboot/rollback.svg) · Editable DOT sources alongside the SVGs |
 | `architecture/` | Original target system diagrams and historical roadmap |
 | `networking/` | Ethernet hardware, Devicetree, network stack, DHCP |

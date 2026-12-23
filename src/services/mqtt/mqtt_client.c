@@ -19,6 +19,8 @@
 #include <zephyr/zbus/zbus.h>
 
 #include "mqtt_client.h"
+#include "command_manager.h"
+#include "update_health.h"
 #include "config_manager.h"
 #include "network_manager.h"
 #include "app_zbus.h"
@@ -62,6 +64,127 @@ static int64_t payload_deadline;
 static int64_t suback_deadline;
 static int64_t ping_deadline;
 static bool subscribed;
+
+/* Borrow the worker's immutable configuration only for this connection. */
+static const char *command_topic;
+static bool command_candidate;
+static uint32_t command_session;
+static char response_topic[sizeof(((struct mqtt_client_config *)0)->subscribe_topic) + sizeof("/response")];
+
+K_MSGQ_DEFINE(mqtt_replies, sizeof(struct command_reply), 2, 4);
+
+#ifdef CONFIG_APP_DFU_MANAGER
+/* Coalesce progress without displacing GPIO or reset acknowledgements. */
+static struct k_spinlock snapshot_lock;
+static struct command_reply latest;
+static uint32_t revision, published, first_session;
+static char update_host[128], update_topic[128], update_client[64], update_user[64];
+static int update_port;
+
+/** @brief Stable route tag for update correlation. Excludes the password. */
+static uint32_t command_route(const struct mqtt_client_config *config)
+{
+    const char *fields[] = {config->host, config->username, config->client_id, config->subscribe_topic};
+    uint32_t tag = 2166136261U ^ (uint32_t)config->port;
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+        const unsigned char *s = (const unsigned char *)fields[i];
+        do {
+            tag = (tag ^ *s) * 16777619U;
+        } while (*s++);
+    }
+    return tag;
+}
+
+/** @brief Replay only to the original broker, identity and command route. */
+static void bind_snapshots(const struct mqtt_client_config *config)
+{
+    bool changed = update_port != config->port || strcmp(update_host, config->host) ||
+                   strcmp(update_topic, config->subscribe_topic) || strcmp(update_user, config->username) ||
+                   strcmp(update_client, config->client_id);
+    if (changed) {
+        update_port = config->port;
+        strcpy(update_host, config->host);
+        strcpy(update_topic, config->subscribe_topic);
+        strcpy(update_user, config->username);
+        strcpy(update_client, config->client_id);
+    }
+    k_spinlock_key_t key = k_spin_lock(&snapshot_lock);
+    if (changed) {
+        first_session = command_session;
+        latest.snapshot = false;
+    }
+    published = revision - (latest.snapshot ? 1U : 0U);
+    k_spin_unlock(&snapshot_lock, key);
+}
+
+/** @brief Copy under the lock and publish outside it. */
+static bool read_snapshot(struct command_reply *reply, uint32_t *version)
+{
+    k_spinlock_key_t key = k_spin_lock(&snapshot_lock);
+    bool available = latest.snapshot && published != revision;
+    if (available) {
+        *reply = latest;
+        *version = revision;
+    }
+    k_spin_unlock(&snapshot_lock, key);
+    return available;
+}
+#endif
+
+/** @brief Called by the command worker. Only the MQTT owner may access the socket. */
+static int queue_reply(const struct command_reply *reply)
+{
+#ifdef CONFIG_APP_DFU_MANAGER
+    if (reply->snapshot) {
+        k_spinlock_key_t key = k_spin_lock(&snapshot_lock);
+        if ((int32_t)(reply->session - first_session) >= 0) {
+            latest = *reply;
+            revision++;
+        }
+        k_spin_unlock(&snapshot_lock, key);
+        return 0;
+    }
+#endif
+    return k_msgq_put(&mqtt_replies, reply, K_NO_WAIT);
+}
+
+/** @brief Replace a final command segment or append a response segment. */
+static void prepare_commands(const struct mqtt_client_config *config)
+{
+    const char *topic = config->subscribe_topic;
+    const char *last = strrchr(topic, '/');
+    size_t prefix = strlen(topic);
+
+    command_session++;
+#ifdef CONFIG_APP_DFU_MANAGER
+    bind_snapshots(config);
+    update_health_bind(command_session, command_route(config));
+#endif
+    command_candidate = false;
+    command_topic = NULL;
+    k_msgq_purge(&mqtt_replies);
+    if (!prefix || strpbrk(topic, "+#") || !strcmp(topic, config->publish_topic)) {
+        return;
+    }
+    if (!strcmp(last ? last + 1 : topic, "command")) {
+        prefix -= strlen("command");
+    }
+    memcpy(response_topic, topic, prefix);
+    strcpy(response_topic + prefix, !prefix || topic[prefix - 1] == '/' ? "response" : "/response");
+    command_topic = topic;
+    LOG_INF("MQTT command replies: %s", response_topic);
+}
+
+/** @brief Reject wildcard subscriptions, retained replay and unexpected topics. */
+static bool accepts_command(const struct mqtt_publish_param *pub)
+{
+    const struct mqtt_utf8 *topic = &pub->message.topic.topic;
+
+    return subscribed && command_topic &&
+           !pub->retain_flag && !pub->dup_flag &&
+           pub->message.topic.qos == MQTT_QOS_0_AT_MOST_ONCE && topic->utf8 &&
+           topic->size == strlen(command_topic) && !memcmp(topic->utf8, command_topic, topic->size);
+}
 
 static bool session_valid(void)
 {
@@ -157,7 +280,15 @@ static int payload_step(struct mqtt_client *mqtt)
     payload_left -= (size_t)ret;
     if (!payload_left) {
         payload_buffer[payload_offset] = 0;
-        LOG_DBG("MQTT payload received: %u bytes", (unsigned int)payload_offset);
+        LOG_INF("MQTT RX bytes=%u eligible=%d", (unsigned int)payload_offset, (int)command_candidate);
+        if (command_candidate && session_valid()) {
+            int rc = command_manager_submit(payload_buffer, payload_offset, command_session, queue_reply);
+
+            if (rc) {
+                LOG_WRN("Command submission failed: %d", rc);
+            }
+        }
+        command_candidate = false;
     }
     return 0;
 }
@@ -209,6 +340,7 @@ static void mqtt_event_handler(struct mqtt_client *mqtt, const struct mqtt_evt *
             session_error = -EMSGSIZE;
             break;
         }
+        command_candidate = len && !evt->result && accepts_command(&evt->param.publish);
         payload_offset = 0;
         payload_left = len;
         payload_buffer[0] = 0;
@@ -240,6 +372,8 @@ static void client_prepare(const struct mqtt_client_config *config)
     static struct mqtt_utf8 password;
 
     mqtt_client_init(&client);
+
+    prepare_commands(config);
 
     username.utf8 = (const uint8_t *)config->username;
     username.size = strlen(config->username);
@@ -369,6 +503,75 @@ static int client_publish(
         LOG_DBG("MQTT published: %u bytes", (unsigned int)msg.len);
     }
 
+    return 0;
+}
+
+/** @brief Drain two replies and at most one update snapshot. Never reset on a failed publish or stale session. */
+static int publish_replies(void)
+{
+    struct command_reply reply;
+
+#ifdef CONFIG_APP_DFU_MANAGER
+    struct update_outcome boot;
+    if (command_topic && subscribed && update_health_poll(command_session, &boot)) {
+        reply = (struct command_reply){ .session = command_session, .snapshot = true };
+        int n = snprintf(reply.json, sizeof(reply.json),
+                         "{\"id\":%u,\"cmd\":\"firmware.update\",\"status\":\"%s\",\"result\":%d}",
+                         (unsigned)boot.id, boot.status, boot.result);
+        if (n > 0 && (size_t)n < sizeof(reply.json)) {
+            queue_reply(&reply);
+        }
+    }
+#endif
+    for (int i = 0; i < 3; i++) {
+#ifdef CONFIG_APP_DFU_MANAGER
+        uint32_t version = 0;
+#endif
+        if (i < 2) {
+            if (k_msgq_get(&mqtt_replies, &reply, K_NO_WAIT)) {
+                continue;
+            }
+        } else {
+#ifdef CONFIG_APP_DFU_MANAGER
+            if (!read_snapshot(&reply, &version)) {
+                break;
+            }
+#else
+            break;
+#endif
+        }
+        if (!reply.snapshot && reply.session != command_session) {
+            continue;
+        }
+        if (!session_valid()) {
+            return -ECANCELED;
+        }
+        struct mqtt_publish_param param = {
+            .message = {
+                .topic = {
+                    .topic = { .utf8 = (const uint8_t *)response_topic, .size = strlen(response_topic) },
+                    .qos = MQTT_QOS_0_AT_MOST_ONCE,
+                },
+                .payload = { .data = (uint8_t *)reply.json, .len = strlen(reply.json) },
+            },
+        };
+        int rc = mqtt_publish(&client, &param);
+
+        if (rc) {
+            return rc;
+        }
+#ifdef CONFIG_APP_DFU_MANAGER
+        if (reply.snapshot) {
+            published = version;
+        }
+#endif
+        if (reply.after_send && session_valid()) {
+            rc = reply.after_send();
+            if (rc) {
+                LOG_WRN("Post-send action failed: %d", rc);
+            }
+        }
+    }
     return 0;
 }
 
@@ -627,6 +830,10 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
                 enabled = true;
                 active_since = k_uptime_get();
             }
+            ret = publish_replies();
+            if (ret < 0) {
+                break;
+            }
             /* Publish outbound Zbus messages */
             ret = client_publish(&config);
 
@@ -643,6 +850,9 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
         }
 
 disconnect:
+#ifdef CONFIG_APP_DFU_MANAGER
+        update_health_offline();
+#endif
 
         /* Disable Zbus message reception */
         zbus_obs_set_enable(&mqtt_subscriber, false);

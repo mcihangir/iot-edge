@@ -1,7 +1,7 @@
 # 23. Firmware update control
 
 Target: NUCLEO-H563ZI, Zephyr 4.5.0, MCUboot 2.5.0, single image pair, swap using offset.
-This is a trusted development console. Disable APP_DFU_SHELL for untrusted deployments.
+This is a trusted development console. APP_DFU_SHELL controls the local console only. MQTT commands are independent and enabled on the configured subscription.
 Keep CONFIG_APP_DFU_MANAGER for callers that need the C interface.
 
 ## Ownership and execution
@@ -13,12 +13,13 @@ Flash driver latency, reset and contention with other flash users still require 
 Do not invoke from ISRs, network callbacks or the system workqueue. Do not reset while
 settings are being saved or while a probe or another writer is programming flash.
 
-The input is a complete signed MCUboot image already staged in Slot 1 with a clean trailer.
-HTTP, MQTT, TCP and UART are possible future transports. A future receiver must own Slot 1
-exclusively during transfer, block test and reset during writes, and validate completion,
-length and digest before handing over. Reconstruct a delta into a complete signed image first.
-Never stage over the rollback image while a trial is running. No receiver, automatic
-confirmation, image erase, download, delta decoder or remote command is enabled here.
+The [Command Manager](24_command_manager.md) supports a completed, manually
+staged image through the source slot1 selector. The [update worker](26_firmware_update.md)
+holds the same DFU guard across downloads, retries and TEST readback. During that time
+status, test, confirm and reboot return busy. A confirmed primary and NONE are
+required before staging. Never stage over a trial rollback image. Manual staging uses local confirmation. Full downloads use [automatic health checks](26_firmware_update.md#automatic-trial).
+
+![MCUboot trial and rollback](assets/mcuboot/rollback.svg)
 
 ## Commands
 
@@ -28,6 +29,11 @@ confirmation, image erase, download, delta decoder or remote command is enabled 
 | dfu test | Requires NONE, confirmed primary, plausible secondary header and unset secondary flags. Requests TEST and checks readback. No reset. |
 | dfu confirm | Accepts a running unconfirmed REVERT trial with good primary magic and copy_done set. Checks readback. Already confirmed is a no-op. |
 | dfu reboot | Immediate cold reset. Every service stops. No trailer writes or automatic confirmation. |
+
+The status reader first checks four magic bytes at the offset selected by Zephyr.
+If they are absent with NONE, it prints "no staged image at update offset".
+A physical read failure still prints its error number. During REVERT the old image
+can start one sector earlier. Missing candidate magic never authorizes a TEST request.
 
 Slot 1 can contain the previous image. A readable header does not prove package completeness,
 signature validity or freshness. Sizes are payload bytes. Zephyr handles the variable Slot 1
@@ -48,7 +54,7 @@ write may already have changed the next boot action. MCUboot validates images at
 2. Inspect RAM, flash and warnings. Verify the application .config has APP_DFU_MANAGER,
    APP_DFU_SHELL, MCUBOOT_IMG_MANAGER and MCUBOOT_BOOTLOADER_MODE_SWAP_USING_OFFSET
    enabled and MCUBOOT_BOOT_MAX_ALIGN=16 matching the loader. Follow [21](21_mcuboot_sysbuild.md)
-   to install the new baseline containing these commands. The archive preserves VERSION.
+   to install the new baseline containing these commands. The automatic update release sets VERSION to 0.4.0.
 3. Run dfu status. Record the baseline version and NONE. Verify normal configuration,
    USB, network, MQTT and TCP behavior. Check shell stack headroom under load.
 4. Build a distinguishable newer version with the same commands. Follow [22](22_mcuboot_rollback.md)

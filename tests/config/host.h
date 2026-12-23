@@ -36,7 +36,7 @@ static unsigned k_event_wait_safe(unsigned *p, unsigned bits, bool reset, int ti
     *p &= ~bits;
     return result;
 }
-enum { JSON_TOK_OBJECT_START, JSON_TOK_TRUE, JSON_TOK_FALSE, JSON_TOK_NUMBER, JSON_TOK_STRING_BUF };
+enum { JSON_TOK_OBJECT_START, JSON_TOK_TRUE, JSON_TOK_FALSE, JSON_TOK_NUMBER, JSON_TOK_UINT, JSON_TOK_STRING_BUF };
 struct json_obj_descr {
     const char *field_name;
     size_t offset;
@@ -60,6 +60,7 @@ extern obj *json_object_new_string(const char *);
 extern int json_object_object_add(obj *, const char *, obj *);
 extern obj *json_object_object_get(const obj *, const char *);
 extern int json_object_get_int(const obj *);
+extern int64_t json_object_get_int64(const obj *);
 extern int json_object_get_boolean(const obj *);
 extern const char *json_object_get_string(obj *);
 extern int json_object_put(obj *);
@@ -77,6 +78,8 @@ static int64_t transfer(const struct json_obj_descr *fields, size_t n, uint8_t *
         if (f->type == JSON_TOK_OBJECT_START) {
             if (write) v = json_object_new_object();
             if (transfer(f->object.sub_descr, f->object.sub_descr_len, p, v, write) < 0) return -EINVAL;
+        } else if (!write && f->type == JSON_TOK_UINT) {
+            *(uint32_t *)p = (uint32_t)json_object_get_int64(v);
         } else if (f->type == JSON_TOK_NUMBER) {
             if (write) v = json_object_new_int(*(int32_t *)p);
             else *(int32_t *)p = json_object_get_int(v);

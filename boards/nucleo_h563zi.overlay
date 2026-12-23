@@ -8,16 +8,16 @@
 
     aliases {
         /* LD3 - Red LED, PG4, Active High */
-        led2 = &red_led_1;
+        digital-out2 = &red_led_1;
 
         /* LD2 - Yellow LED, PF4, Active High */
-        button-led = &yellow_led_1;
+        digital-out1 = &yellow_led_1;
 
         /* B1 - User Button, PC13 */
-        app-button = &user_button;
+        digital-in1 = &user_button;
 
         /* LD1 - Green LED, PB0, AF2, TIM3_CH3 */
-        pwm-led0 = &pwm_led_1;
+        pwm-out1 = &pwm_led_1;
 
         /* STM32H563 Internal Digital Die Temperature Sensor */
         app-temp = &digi_die_temp;

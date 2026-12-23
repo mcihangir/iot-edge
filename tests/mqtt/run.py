@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as tmp:
         print(source[source.index("static size_t payload_left;"):source.index("static bool session_valid(")], file=out)
         for sig in ("static int payload_step(", "static void mqtt_event_handler(",
  "static void client_prepare(", "static int client_process(",
-                    "static int client_connect(", "static void client_abort("):
+                    "static int publish_replies(", "static int client_connect(", "static void client_abort("):
             i = source.index(sig)
             print(source[i:source.index("\n}", i) + 2], file=out)
     exe = Path(tmp, "mqtt")

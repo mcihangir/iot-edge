@@ -16,7 +16,6 @@ project(iot_edge)
 target_include_directories(app PRIVATE
     include
     src/network
-    src/peripherals
     ${CMAKE_CURRENT_BINARY_DIR}
 )
 
@@ -87,16 +86,11 @@ target_sources_ifdef(CONFIG_ZBUS
 # ============================================================
 
 target_sources(app PRIVATE
-    src/peripherals/app_io.c
-    src/peripherals/uart_service.c
-    src/peripherals/gpio_led.c
-    src/peripherals/gpio_button.c
+    src/peripherals/io.c
+    src/board_demo.c
 )
 
-target_sources_ifdef(CONFIG_APP_PWM_LED
-    app PRIVATE
-    src/peripherals/pwm_led.c
-)
+target_sources_ifdef(CONFIG_PWM app PRIVATE src/peripherals/pwm.c)
 
 # ============================================================
 # Sensors
@@ -218,12 +212,21 @@ target_sources_ifdef(CONFIG_APP_MQTT_CLIENT
     src/services/mqtt/mqtt_client.c
 )
 
-# ============================================================
-# Services - FTP
-# ============================================================
-
-# Future FTP client support.
-
 # Firmware update control and optional serial commands
 target_sources_ifdef(CONFIG_APP_DFU_MANAGER app PRIVATE src/dfu/dfu_manager.c)
 target_sources_ifdef(CONFIG_APP_DFU_SHELL app PRIVATE src/shell/shell_dfu.c)
+
+target_sources_ifdef(CONFIG_APP_MQTT_CLIENT app PRIVATE src/command/command_manager.c)
+
+# On-demand transfers share one worker and the existing DFU guard.
+if(CONFIG_APP_MQTT_CLIENT AND CONFIG_APP_DFU_MANAGER)
+    target_sources(app PRIVATE
+        src/services/download.c
+        src/services/http/http_client.c
+        src/services/ftp/ftp_client.c
+        src/dfu/firmware_update.c
+        src/dfu/trial.c
+        src/dfu/image_hash.c
+        src/dfu/staging.c
+    )
+endif()

@@ -18,7 +18,7 @@
 #include "app_zbus.h"
 #include "gnss.h"
 #include "temperature_sensor.h"
-#include "app_io.h"
+#include "io.h"
 #include "network_manager.h"
 #include "tcp_client.h"
 #include "system_info.h"
@@ -108,7 +108,7 @@ static int telemetry_build_json(enum telemetry_type type, char *buffer, size_t s
             .type = telemetry_names[TELEMETRY_IO]
         };
 
-        ret = app_io_get(&data.state);
+        ret = io_get(&data.state);
         if (ret < 0) {
             return ret;
         }

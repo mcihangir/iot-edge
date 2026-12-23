@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Real socketpair for final bytes plus close. Zephyr callbacks and time are simulated. */
 #include <assert.h>
+#include <string.h>
 #include <errno.h>
 #include <poll.h>
 #include <stdbool.h>
@@ -24,14 +25,53 @@ struct mqtt_suback_param {
     uint16_t message_id;
     struct { uint8_t *data; uint32_t len; } return_codes;
 };
+struct mqtt_utf8 { const uint8_t *utf8; size_t size; };
+struct mqtt_publish_param {
+    struct {
+        struct { size_t len; uint8_t *data; } payload;
+        struct { struct mqtt_utf8 topic; int qos; } topic;
+    } message;
+    int retain_flag, dup_flag;
+};
+static const char *wire;
+static int submissions;
+#include "command_manager.h"
+#define CONFIG_APP_DFU_MANAGER 1
+#include "update_health.h"
+static bool post_boot;
+static uint32_t route;
+void update_health_bind(uint32_t s, uint32_t r) {assert(s); route=r;}
+bool update_health_poll(uint32_t s, struct update_outcome *out)
+{
+    assert(s && route);
+    if (!post_boot) return false;
+    post_boot=false;
+    *out=(struct update_outcome){14,"confirmed",0};
+    return true;
+}
+struct k_spinlock { int held; };
+typedef int k_spinlock_key_t;
+static int k_spin_lock(struct k_spinlock *l) { assert(!l->held++); return 0; }
+static void k_spin_unlock(struct k_spinlock *l, int key) { assert(l->held-- && !key); }
+#define K_NO_WAIT 0
+#define K_MSGQ_DEFINE(name, size, depth, align) static struct command_reply name
+static bool pending;
+#define k_msgq_purge(q) (pending = false)
+#define k_msgq_put(q, data, wait) (*(q) = *(data), pending = true, 0)
+#define k_msgq_get(q, data, wait) (pending ? (*(data) = *(q), pending = false, 0) : -ENOMSG)
+int command_manager_submit(const void *data, size_t len, uint32_t session, command_sink_t sink)
+{
+    assert(session && sink);
+    assert(wire && len == strlen(wire) && !memcmp(data, wire, len));
+    submissions++;
+    return -ENOMSG;
+}
 struct mqtt_evt {
     int type, result;
-    struct { struct { struct { struct { size_t len; } payload; } message; } publish; struct mqtt_suback_param suback; } param;
+    struct { struct mqtt_publish_param publish; struct mqtt_suback_param suback; } param;
 };
-#include <string.h>
 #include "config_types.h"
 enum { MQTT_VERSION_3_1_1, MQTT_TRANSPORT_NON_SECURE };
-struct mqtt_utf8 { const uint8_t *utf8; size_t size; };
 struct mqtt_client {
     struct { struct { int sock; } tcp; int type; } transport;
     struct mqtt_utf8 client_id, *user_name, *password;
@@ -72,7 +112,11 @@ static int mqtt_read_publish_payload(struct mqtt_client *c, uint8_t *p, size_t n
         return fragment;
     }
     assert((size_t)fragment <= n);
-    memset(p, 'x', fragment);
+    if (wire) {
+        memcpy(p, wire + strlen(wire) - n, fragment);
+    } else {
+        memset(p, 'x', fragment);
+    }
     return fragment;
 }
 static bool session_valid(void) { return valid; }
@@ -98,6 +142,20 @@ static int zsock_poll(struct pollfd *fds, int n, int timeout)
     now += timeout;
     fds->revents = events;
     return events != 0;
+}
+static int sends, resets, send_rc;
+static int reset(void) { assert(sends > 0); resets++; return -EBUSY; }
+static int mqtt_publish(struct mqtt_client *c, struct mqtt_publish_param *p)
+{
+    assert(c == &client && !p->retain_flag && !p->message.topic.qos);
+    assert(!strcmp((const char *)p->message.topic.topic.utf8, "unit/response"));
+    if (p->message.payload.len == 2) {
+        assert(!memcmp(p->message.payload.data, "{}", 2));
+    } else {
+        assert(!strcmp((const char *)p->message.payload.data, "{\"id\":14,\"cmd\":\"firmware.update\",\"status\":\"confirmed\",\"result\":0}"));
+    }
+    sends++;
+    return send_rc;
 }
 #include "mqtt.inc"
 
@@ -258,5 +316,83 @@ int main(void)
     mqtt_event_handler(&client, &pong);
     assert(!ping_deadline);
     puts("PASS fragmented payload, timeout, oversize, SUBACK rejection, ID, timeout, success and PINGRESP");
+    struct mqtt_client_config lab = {
+        .host = "broker.hivemq.com", .subscribe_topic = "iot-edge/h563zi-test-8f31/command",
+        .publish_topic = "iot-edge/h563zi-test-8f31/telemetry"
+    };
+    struct mqtt_publish_param *pub = &msg.param.publish;
+    wire = "{\"id\":1,\"cmd\":\"io.set\",\"params\":{\"channel\":1,\"value\":1}}";
+    pub->message.payload.len = strlen(wire);
+    pub->message.topic.topic = (struct mqtt_utf8){(const uint8_t *)lab.subscribe_topic, strlen(lab.subscribe_topic)};
+    valid = true;
+    fragment = strlen(wire);
+    client_prepare(&lab);
+    mqtt_event_handler(&client, &msg);
+    assert(!submissions);
+    subscribed = true;
+    pub->retain_flag = 1;
+    mqtt_event_handler(&client, &msg);
+    pub->retain_flag = 0;
+    pub->dup_flag = 1;
+    mqtt_event_handler(&client, &msg);
+    pub->dup_flag = 0;
+    pub->message.topic.topic.size--;
+    mqtt_event_handler(&client, &msg);
+    pub->message.topic.topic.size++;
+    assert(!submissions);
+    fragment = strlen(wire) - 4;
+    mqtt_event_handler(&client, &msg);
+    assert(!submissions && payload_left == 4);
+    fragment = 4;
+    assert(!payload_step(&client));
+    assert(submissions == 1 && !session_error);
+    submissions = 0;
+    wire = "{\"id\":2,\"cmd\":\"firmware.update\",\"params\":{\"source\":\"slot1\"}}";
+    pub->message.payload.len = strlen(wire);
+    fragment = strlen(wire);
+    strcpy(lab.host, "local-broker");
+    strcpy(lab.subscribe_topic, "unit/cmd");
+    client_prepare(&lab);
+    subscribed = true;
+    pub->message.topic.topic = (struct mqtt_utf8){(const uint8_t *)"unit/cmd", 8};
+    mqtt_event_handler(&client, &msg);
+    assert(submissions == 1);
+    wire = "{\"id\":3,\"cmd\":\"system.reboot\"}";
+    pub->message.payload.len = strlen(wire);
+    fragment = strlen(wire);
+    mqtt_event_handler(&client, &msg);
+    assert(submissions == 2);
+    strcpy(lab.subscribe_topic, "unit/#");
+    client_prepare(&lab);
+    subscribed = true;
+    mqtt_event_handler(&client, &msg);
+    assert(submissions == 2);
+    puts("PASS anonymous default, changed broker and topic, SUBACK, retained, DUP, fragments and queue failure");
+    strcpy(lab.subscribe_topic, "unit/command");
+    client_prepare(&lab);
+    struct command_reply reply = { .json = "{}", .session = command_session, .after_send = reset };
+    client_prepare(&lab);
+    assert(!queue_reply(&reply) && !publish_replies() && !sends && !resets);
+    reply.session = command_session;
+    send_rc = -EIO;
+    assert(!queue_reply(&reply) && publish_replies() == -EIO && !resets);
+    send_rc = 0;
+    assert(!queue_reply(&reply) && !publish_replies() && sends == 2 && resets == 1);
+    reply.snapshot = true;
+    reply.after_send = NULL;
+    assert(!queue_reply(&reply) && !queue_reply(&reply));
+    assert(!publish_replies() && sends == 3);
+    assert(!publish_replies() && sends == 3);
+    client_prepare(&lab);
+    assert(!publish_replies() && sends == 4);
+    subscribed = true;
+    post_boot = true;
+    assert(!publish_replies() && sends==5 && !post_boot);
+    assert(!publish_replies() && sends==5);
+    strcpy(lab.subscribe_topic, "device/custom");
+    client_prepare(&lab);
+    assert(!strcmp(response_topic, "device/custom/response"));
+    assert(!queue_reply(&reply) && !publish_replies() && sends == 5);
+    puts("PASS reply topic, stale session, publish failure and reset ordering");
     puts("PASS combined events, bounded reads, stale route, errors, timeout and HiveMQ default");
 }

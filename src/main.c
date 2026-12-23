@@ -18,10 +18,11 @@
 #include <zephyr/task_wdt/task_wdt.h>
 #endif
 #include "system_info.h"
+#include "update_health.h"
 #include "config_manager.h"
 #include "telemetry_manager.h"
-#include "app_io.h"
-#include "pwm_led.h"
+#include "io.h"
+#include "board_demo.h"
 #include "network_manager.h"
 #include "tcp_client.h"
 #include "http_server.h"
@@ -75,12 +76,14 @@ int main(void)
 
     tcp_client_init();
 
-    ret = pwm_led_init();
+    ret = io_init();
+#if defined(CONFIG_APP_DFU_MANAGER) && defined(CONFIG_APP_MQTT_CLIENT)
+    bool io_ready = ret == 0;
+#endif
     if (ret < 0) {
-        LOG_ERR("PWM LED initialization failed: %d", ret);
+        LOG_WRN("Digital I/O partially unavailable: %d", ret);
     }
-
-    app_io_init();
+    board_demo_start();
 
     telemetry_init();
 
@@ -92,6 +95,9 @@ int main(void)
     }
 
     LOG_INF("Application initialization completed");
+#if defined(CONFIG_APP_DFU_MANAGER) && defined(CONFIG_APP_MQTT_CLIENT)
+    update_health_started(io_ready);
+#endif
 
     return 0;
 }

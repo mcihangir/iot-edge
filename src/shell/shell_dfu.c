@@ -54,8 +54,10 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
     shell_print(sh, "Next swap: %s", swap_name(status.swap_type));
     if (status.secondary_rc == 0) {
         show_image(sh, "Slot 1 header", &status.secondary);
+    } else if (status.secondary_rc == -ENOENT && status.swap_type == BOOT_SWAP_TYPE_NONE) {
+        shell_print(sh, "Slot 1: no staged image at update offset");
     } else {
-        shell_print(sh, "Slot 1: missing, invalid or unreadable header (%d)", status.secondary_rc);
+        shell_print(sh, "Slot 1: header unavailable (%d)", status.secondary_rc);
     }
     return 0;
 }
